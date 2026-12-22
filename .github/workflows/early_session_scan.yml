@@ -1,40 +1,103 @@
-name: Check scanner input bars
+name: Early Session Scan (23:00 KST)
+
 on:
-  push:
-    branches: ["audit/scanners-20261222-a2602ac"]
-permissions:
-  contents: read
+  schedule:
+    - cron: "0 23 * * 1-5"
+      timezone: "Asia/Seoul"
+  workflow_dispatch:
+
+concurrency:
+  group: early-session-scan
+  cancel-in-progress: false
+
 jobs:
-  inspect_prices:
+  early_session_shard:
+    name: early-session-shard-${{ matrix.shard_index }}
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard_index: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -q -r requirements.txt
-      - name: Compare raw bars, adjusted bars and engine output
+
+      - name: Install dependencies
         run: |
-          python - <<'PY'
-          from scripts import daily_scan_and_notify as d
-          import pandas as pd
-          from datetime import datetime
-          print("PROBE", datetime.now(d.US_EASTERN), d.yf.__version__, pd.__version__)
-          for sym in ["NVDA","AAPL","MU","SPY","IREN"]:
-              t=d.yf.Ticker(sym)
-              try:
-                  for period in ["1y","2y"]:
-                      for adj in [False,True]:
-                          h=t.history(period=period,auto_adjust=adj)
-                          print("PROBE", sym, period, adj, h.tail(3).filter(items=["Open","Close","Adj Close","Volume"]).to_json(orient="split", date_format="iso"))
-                          if adj and len(h)>50:
-                              ind=d.compute_indicators(h.copy())
-                              print("PROBE", sym, period, "indicator", ind.Close.tail(3).tolist())
-                              frame=d.detect_all_signals(ind,bias_mode=d.resolve_bias_mode(d.DEFAULT_BIAS_MODE))
-                              print("PROBE", sym, period, "signal",frame.Close.tail(3).tolist())
-                  intr=t.history(period="1d",interval="5m",prepost=True)
-                  print("PROBE",sym,"5m",intr.index.min(),intr.index.max(),len(intr),intr.Close.tail(2).tolist())
-              except Exception as e:
-                  print("PROBE",sym,type(e).__name__,str(e)[:120])
-          PY
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run early session scan (period=1y)
+        run: |
+          python -m scripts.daily_scan_and_notify \
+            --scan-mode early_session \
+            --out-dir artifacts/early_session/shard_${{ matrix.shard_index }} \
+            --skip-telegram \
+            --shard-count 8 \
+            --shard-index ${{ matrix.shard_index }} \
+            --run-stamp "$RUN_STAMP"
+
+      - name: Upload early session shard artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: early-session-shard-${{ matrix.shard_index }}-${{ github.run_id }}
+          path: artifacts/early_session/shard_${{ matrix.shard_index }}/*
+          if-no-files-found: error
+
+  early_session_merge_and_notify:
+    name: early-session-merge-and-notify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: early_session_shard
+    if: ${{ always() }}
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      PYTHONPATH: ${{ github.workspace }}
+      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download early session shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: early-session-shard-*-${{ github.run_id }}
+          path: artifacts/early_session/merge_inputs
+          merge-multiple: true
+
+      - name: Merge and notify
+        run: |
+          python -m scripts.daily_scan_and_notify \
+            --scan-mode early_session \
+            --out-dir artifacts/early_session/final \
+            --merge-dir artifacts/early_session/merge_inputs \
+            --run-stamp "$RUN_STAMP"
+
+      - name: Upload merged artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: early-session-final-${{ github.run_id }}
+          path: artifacts/early_session/final/*
+          if-no-files-found: ignore
