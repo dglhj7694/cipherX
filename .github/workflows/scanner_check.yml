@@ -1,0 +1,45 @@
+name: Scanner quality verification
+on:
+  push:
+    branches: ["quality/scanner-validation-20261222"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -q -r requirements.txt pytest
+      - name: Repository tests
+        run: |
+          python -m pytest tests --ignore=tests/manual --tb=short -q --disable-warnings > /tmp/tests.log 2>&1 || { tail -120 /tmp/tests.log; exit 1; }
+          tail -5 /tmp/tests.log
+      - name: Retrieve fixed scanner snapshots
+        if: ${{ !cancelled() && hashFiles('tools/replay_scanner.py') != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50994690608
+          pattern: daily-scan-*final-50994690608
+          path: /tmp/replay
+      - name: Rebuild and audit combined report
+        if: ${{ !cancelled() && hashFiles('tools/replay_scanner.py') != '' }}
+        run: python -m tools.replay_scanner /tmp/replay /tmp/verified
+      - name: Save verification evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification
+          path: |
+            /tmp/tests.log
+            /tmp/verified/*.txt
+            /tmp/verified/*.csv
+            /tmp/verified/verification.json
