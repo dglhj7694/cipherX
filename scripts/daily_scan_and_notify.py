@@ -26,6 +26,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from scripts.quote_retry import retry_cache_lock
 from scripts.market_clock import in_window, last_close
+from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health, report_context
+from telegram_pipeline.outcomes import track
+from telegram_pipeline.publisher import previous_close
 from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
 from engine import detect_all_signals
@@ -1782,7 +1785,7 @@ def write_scan_csv(
     output_path = out_dir / f"scanner_full_{run_label}.csv"
     if extra_field_specs:
         field_specs = _unique_field_specs([*scanner_csv_field_specs(), *[dict(spec) for spec in extra_field_specs]])
-        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date"]
+        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date", "price", "chg", *PLAN_FIELDS]
         field_specs.sort(key=lambda spec: priority.index(spec["key"]) if spec["key"] in priority else len(priority))
         payload = scanner_rows_to_csv_bytes(rows, field_specs=field_specs)
     else:
@@ -3544,6 +3547,10 @@ def _build_post_close_digest_bundle(
     full_text = "\n\n".join(build_post_close_message_texts(digest))
     (out_dir / f"detail_{run_label}.txt").write_text(full_text, encoding="utf-8")
     summary_text = short_report(rows, market_date, scan_label)
+    refs = digest.briefing_refs
+    context = report_context(refs.get("insights"), refs.get("performance", {}))
+    if context:
+        summary_text += "\n\n" + context
     message_texts = [summary_text]
     digest.briefing_refs["decision_summary"] = summary_text
     summary_path = out_dir / f"trend_turn_summary_{run_label}.txt"
@@ -3572,6 +3579,7 @@ def _post_close_extra_field_specs(*, include_combined_source: bool = False) -> l
     specs: list[dict[str, str]] = []
     specs.extend(dict(spec) for spec in SCAN_STATUS_FIELD_SPECS)
     if include_combined_source:
+        specs.extend({"key": k, "label": v} for k, v in PLAN_FIELDS.items())
         specs.extend(dict(spec) for spec in POST_CLOSE_COMBINED_SOURCE_FIELD_SPECS)
     specs.extend(dict(spec) for spec in POST_CLOSE_LATEST_SESSION_FIELD_SPECS)
     specs.extend(dict(spec) for spec in POST_CLOSE_FINAL_ENTRY_FIELD_SPECS)
@@ -3610,7 +3618,7 @@ def _decode_github_contents_digest(
     raise RuntimeError("published digest content is empty")
 
 
-def _verify_published_digest_latest(*, require_combined: bool = False) -> dict[str, Any]:
+def _verify_published_digest_latest(*, require_combined: bool = False, expected_stamp: str = "") -> dict[str, Any]:
     token = str(os.getenv("DIGEST_PUBLISH_TOKEN") or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
     repo_full_name = str(os.getenv("DIGEST_PUBLISH_REPO") or os.getenv("GITHUB_REPOSITORY") or "").strip()
     branch = str(os.getenv("DIGEST_PUBLISH_BRANCH") or "telegram-digest").strip()
@@ -3634,6 +3642,8 @@ def _verify_published_digest_latest(*, require_combined: bool = False) -> dict[s
             digest = _decode_github_contents_digest(payload, headers=headers, timeout=20)
             if not isinstance(digest, dict) or not isinstance(digest.get("sections"), list):
                 raise RuntimeError("published digest sections are missing")
+            if expected_stamp and digest.get("run_stamp") != expected_stamp:
+                raise RuntimeError("Published digest belongs to a different run")
             if require_combined and not bool(dict(digest.get("briefing_refs") or {}).get("combined_universe")):
                 raise RuntimeError("published digest is not the combined universe digest")
             return {
@@ -3827,6 +3837,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     analyzed_count = _count_analyzed_rows(csv_rows)
     csv_row_count = len(csv_rows)
 
+    insights = enrich_close(csv_rows)
     csv_path = write_scan_csv(
         csv_rows,
         out_dir=out_dir,
@@ -3838,7 +3849,16 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     skip_count_sum = csv_row_count - analyzed_count
     if not _sufficient_coverage(analyzed_count, csv_row_count):
         raise RuntimeError(f"Insufficient valid close data: {analyzed_count}/{csv_row_count}. Publication blocked.")
+    previous, blob = previous_close(latest_session_date) if publish_enabled else ({}, None)
+    insights["profiles"] = profile_health(artifacts, latest_session_date, previous.get("profile_sizes", {}))
+    performance = track(latest_session_date, insights.get("plans", []), previous)
+    performance["profile_sizes"] = {h["profile"]: h["count"] for h in insights["profiles"]}
+    write_json(insights, out_dir=out_dir, filename="insights.json")
+    write_json(performance, out_dir=out_dir, filename="performance.json")
     digest_metadata = {
+        "previous_blob": blob,
+        "insights": insights,
+        "performance": performance,
         "source_skip_count_sum": source_skip_count,
         "combined_universe": True,
         "universe_profiles": source_profiles,
@@ -3875,7 +3895,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
         publish_required=publish_enabled,
         digest_metadata=digest_metadata,
     )
-    published_digest_verify = _verify_published_digest_latest(require_combined=True) if publish_enabled else {
+    published_digest_verify = _verify_published_digest_latest(require_combined=True, expected_stamp=run_stamp) if publish_enabled else {
         "ok": False,
         "skipped": True,
         "reason": "publish_disabled",

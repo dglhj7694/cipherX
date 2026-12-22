@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import base64
+from datetime import datetime
 import html
 import json
 import os
@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 import requests
 import streamlit as st
 
+from scripts.market_clock import NY, last_close
 from telegram_pipeline.contracts import TelegramCandidate, TelegramDigest, TelegramSection
 from telegram_pipeline.aggressive_next_day_ranker import AGGRESSIVE_NEXT_DAY_SECTION_KEYS
 from telegram_pipeline.early_reversal_ranker import EARLY_REVERSAL_KEY
@@ -137,25 +138,16 @@ def fetch_digest_from_github(
             _contents_api_url(repo, path),
             headers={
                 "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
+                "Accept": "application/vnd.github.raw+json",
                 "User-Agent": "cipherX-home-digest-loader",
             },
             params={"ref": branch},
             timeout=timeout_sec,
         )
         response.raise_for_status()
-        payload = response.json()
-        encoded = str(payload.get("content") or "")
-        if not encoded:
-            raise RuntimeError("GitHub digest content is empty")
-        decoded = base64.b64decode(encoded).decode("utf-8")
-        try:
-            return _validated_digest_payload(json.loads(decoded))
-        except ValueError as exc:
-            raise RuntimeError("GitHub digest content is empty or invalid JSON") from exc
-
-    response = session.get(_raw_digest_url(repo, branch, path), timeout=timeout_sec)
-    response.raise_for_status()
+    else:
+        response = session.get(_raw_digest_url(repo, branch, path), timeout=timeout_sec)
+        response.raise_for_status()
     try:
         payload = response.json()
     except ValueError as exc:
@@ -2139,7 +2131,7 @@ def _render_telegram_summary_card(digest: TelegramDigest, *, source: str = "", d
             <div class='cpx-digest-summary__top'>
                 <div>
                     <div class='cpx-digest-eyebrow'>Telegram Digest Dashboard</div>
-                    <div class='cpx-digest-title'>오늘 종목판</div>
+                    <div class='cpx-digest-title'>장마감 종목판</div>
                     <p class='cpx-digest-subtitle'>{_html_text(subtitle)}</p>
                 </div>
                 <div class='cpx-digest-badges'>{badges_html}</div>
@@ -2480,6 +2472,67 @@ def _decision_cards_html(digest: TelegramDigest) -> str:
             "gap:12px'>" + "".join(cards) + "</div>")
 
 
+def _render_close_insights(refs):
+    info = refs.get("insights") or {}
+    if not info:
+        return
+    breadth = info["breadth"]
+    st.subheader(f"시장 폭 · {info['regime']}")
+    st.caption(f"상승 {breadth['advancing_pct']}%  ·  20일선 위 "
+               f"{_format_float(breadth['above20_pct'], 1, suffix='%')}  ·  52주 신고가 {breadth['highs']}개")
+    if info.get("profiles"):
+        st.caption("종목군별 유효 / 수집 (중복 포함)  ·  " + "  ·  ".join(
+            f"{h['profile']} {h['valid']:,} / {h['count']:,}" for h in info["profiles"]))
+    plan_tab, theme_tab, result_tab = st.tabs(["진입 조건", "테마 강약", "신호 성과"])
+    with plan_tab:
+        plans = info["plans"]
+        ready = sum(p["plan_state"] == "조건 확인" for p in plans)
+        st.caption(f"매수 검토 {len(plans)}개 중 {ready}개가 전략 진입 조건을 충족했습니다. "
+                   "종가 기준 가정이며 실적 일정과 다음 시가를 확인하세요. 단위 USD")
+        if plans:
+            fields = {"ticker": "종목", "plan_state": "상태", "price": "종가", "plan_entry": "조건가",
+                      "plan_stop": "무효화", "plan_target1": "목표 1", "plan_target2": "목표 2",
+                      "plan_rr": "손익비(R)", "plan_strategy": "전략", "plan_note": "확인사항"}
+            ordered = sorted(plans, key=lambda p: (p["plan_state"] != "조건 확인", p["rank"]))
+            st.dataframe([{label: p.get(k) for k, label in fields.items()} for p in ordered],
+                         hide_index=True, width="stretch")
+            st.caption("손익비는 1차 목표까지의 상승폭을 무효화 가격까지의 하락폭으로 나눈 값입니다.")
+    with theme_tab:
+        st.caption("5일 수익률 중앙값과 전체 분석 종목 중앙값의 차이로 정렬합니다. "
+                   "당일 중앙값이 음수면 하락률, 그 외에는 상승률 순으로 대표 종목을 표시합니다. "
+                   "등록 종목 중 60% 이상이면서 5개 이상 분석된 테마만 표시합니다. 테마 간 중복이 있습니다.")
+        if info["themes"]:
+            st.dataframe([{"테마": t["theme"], "분류": t["direction"], "5일 차이(%p)": t["spread5"],
+                           "5일(%)": t["median_5d"], "당일 대표 종목": t.get("movers", ""), "당일(%)": t["median_1d"], "상승 비중(%)": t["advancing_pct"],
+                           "20일선 위(%)": t["above20_pct"], "거래량(배)": t["median_volume"],
+                           "신고가": t["highs"], "분석/등록": f"{t['count']}/{t['total']}"}
+                          for t in info["themes"]], hide_index=True, width="stretch")
+        else:
+            st.info("비교 가능한 테마가 없습니다.")
+    with result_tab:
+        performance = refs.get("performance") or {}
+        st.caption("최근 63거래일 신호를 다음 거래일 시가부터 각 기간 종가까지 보유한 가정입니다. "
+                   "수정주가 기준이며 거래비용과 손절은 반영하지 않습니다. 연속 신호는 일자별로 집계합니다.")
+        records = []
+        for h, group in performance.get("summary", {}).items():
+            for label, data in (("전체 후보", group), ("조건 확인", performance["ready"][h])):
+                records.append({"구분": label, "보유": f"{h}일", "완료": data["n"],
+                                "평균(%)": data.get("mean"), "중앙값(%)": data.get("median"),
+                                "SPY 대비(%p)": data.get("excess"), "승률(%)": data.get("win_pct"),
+                                "평균 최대 하락(%)": data.get("mean_mae"), "평균 최대 상승(%)": data.get("mean_mfe")})
+        if records:
+            st.dataframe(records, hide_index=True, width="stretch")
+            st.caption("전체 후보 · " + " / ".join(f"{h}일 대기 {v['pending']}건, 시세 누락 {v['missing']}건"
+                       for h, v in performance["summary"].items()))
+            if not any(r["완료"] for r in records):
+                st.info("보유 기간이 끝난 유효 표본이 없습니다. 미확정 수익률은 집계에서 제외합니다.")
+            strategies = [{"보유": h + "일", "전략": name, "표본": data["n"], "승률(%)": data["win_pct"],
+                           "평균(%)": data["mean"], "SPY 대비(%p)": data["excess"]}
+                          for h, groups in performance["by_strategy"].items() for name, data in groups.items()]
+            if strategies:
+                st.dataframe(strategies, hide_index=True, width="stretch")
+
+
 def _render_telegram_message_board(
     payload: Mapping[str, Any],
     *,
@@ -2495,11 +2548,16 @@ def _render_telegram_message_board(
     if digest_result.get("error") and source == "cache":
         st.caption(f"원격 갱신 실패로 마지막 성공 캐시를 표시 중입니다: {digest_result['error']}")
 
+    expected = last_close(datetime.now(NY)).isoformat()
+    if digest.market_date != expected:
+        st.warning(f"최근 미국장 마감일은 {expected}입니다. 아래 자료는 {digest.market_date or '기준일 미확인'} "
+                   "과거 기록이므로 현재 진입 신호로 사용하지 마세요.")
     cards = _decision_cards_html(digest)
     if cards:
         _render_digest_html(cards)
         st.caption("각 목록은 상위 5개까지 표시합니다. 등락률은 전일 대비, 거래량은 20일 평균 대비입니다. "
                    "강세와 약세는 가격 흐름이며 매수 검토에는 별도의 위험 심사를 적용합니다.")
+    _render_close_insights(digest.briefing_refs)
     _render_telegram_visual_board(digest, on_select_ticker=on_select_ticker)
 
     st.markdown(
