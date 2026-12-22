@@ -9,7 +9,7 @@ from .rankers import is_truthy
 # Exclude portfolios and curated watchlists from cross-theme comparisons.
 PORTFOLIOS = ("TOP ", "2026 ", "주도섹터 ", "전시바벨 ", "모건스탠리 ")
 PLAN_FIELDS = {
-    "plan_state": "계획상태", "plan_strategy": "기준전략", "plan_entry": "조건부진입",
+    "plan_state": "전략계획상태", "plan_strategy": "기준전략", "plan_entry": "조건부진입",
     "plan_stop": "무효화가격", "plan_target1": "목표1", "plan_target2": "목표2",
     "plan_rr": "1차손익비R", "plan_note": "확인사항", "themes": "관련테마",
 }

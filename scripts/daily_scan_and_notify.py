@@ -241,12 +241,12 @@ POST_CLOSE_FINAL_ENTRY_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"group": "final", "key": "final_entry_reason", "label": "FinalEntryReason", "type": "text", "description": "A/B/C score summary and gate result", "rule": "A#/B#/C# + PASS/FAIL reason", "example": "A4/B3/C2 | PASS"},
 )
 POST_CLOSE_QBS_FIELD_SPECS: tuple[dict[str, str], ...] = (
-    {"group": "qbs", "key": "qbs_score", "label": "QBSScore", "type": "number", "description": "Quant Buy Score for post-close board candidates", "rule": "section confluence + quality/trend/trigger/flow - risk", "example": "87.0"},
+    {"group": "qbs", "key": "qbs_score", "label": "QBSScore", "type": "number", "description": "Quant Buy Score for post-close board candidates", "rule": "swing-v2: 40% strength + 60% timing after separate eligibility checks", "example": "87.0"},
     {"group": "qbs", "key": "qbs_bucket", "label": "QBSBucket", "type": "text", "description": "QBS candidate bucket", "rule": "BUY_NOW / CHASE_WATCH / PULLBACK_WAIT / EXCLUDE", "example": "BUY_NOW"},
     {"group": "qbs", "key": "qbs_rank", "label": "QBSRank", "type": "number", "description": "Rank inside QBS bucket", "rule": "1..N after sorting by QBS", "example": "1"},
-    {"group": "qbs", "key": "qbs_tags", "label": "QBSTags", "type": "text", "description": "Compact section and trigger tags used by QBS", "rule": "tags joined with +", "example": "final+buy+HMA+pocket"},
+    {"group": "qbs", "key": "qbs_tags", "label": "QBSTags", "type": "text", "description": "Highest priority setup", "rule": "one setup only", "example": "20일 돌파"},
     {"group": "qbs", "key": "qbs_risk_flags", "label": "QBSRiskFlags", "type": "text", "description": "Risk flags applied by QBS", "rule": "flags joined with +", "example": "chase_risk+low_volume"},
-    {"group": "qbs", "key": "qbs_membership_count", "label": "QBSMembershipCount", "type": "number", "description": "Number of post-close sections containing this ticker", "rule": "count of selected section memberships", "example": "4"},
+    {"group": "qbs", "key": "qbs_membership_count", "label": "QBSMembershipCount", "type": "number", "description": "Number of scored triggers", "rule": "0 or 1 for swing-v2", "example": "1"},
 )
 POST_CLOSE_TECHNICAL_BUY_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"group": "technical_buy", "key": "technical_buy_score", "label": "TechnicalBuyScore", "type": "number", "description": "Technical buy signal cluster score", "rule": "weighted buy signals + cluster/volume/flow bonuses - risk penalties", "example": "13.5"},
@@ -1597,7 +1597,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
             latest_bar_date = str(latest_bar)[:10] if latest_bar is not None else ""
         advanced_metrics = _compute_post_close_row_metrics(frame)
         advanced_metrics.update(bar_features(frame))
-        if not _safe_float(latest.get("EMA8")) > 0:
+        if _safe_float(latest.get("EMA8")) <= 0:
             advanced_metrics["dist_ema8_pct"] = None
 
         row = {

@@ -36,7 +36,11 @@ def market_direction(row):
               and (number(row.get("dollar_volume_20")) or 0) >= 20_000_000
               and (number(row.get("volume_ratio_20")) or 0) >= 1.5)
     atr = number(row.get("atr_pct"))
-    meaningful = not row.get("score_version") or (atr and atr > 0 and abs(chg) >= 0.5 * atr)
+    prev = number(row.get("session_prev_close"))
+    price = number(row.get("price"))
+    meaningful = not row.get("score_version") or (
+        atr and atr > 0 and prev and price and abs(price - prev) >= 0.5 * atr * price / 100
+    )
     if liquid and meaningful and chg * five > 0:
         return "STRONG" if chg > 0 else "WEAK"
     return "UP" if chg > 0 else "DOWN" if chg < 0 else "FLAT"
@@ -127,7 +131,8 @@ def snapshot_cards(rows):
     cards = []
     for name, count, top in close_groups(rows):
         items = [dict(ticker=r["ticker"], change=number(r.get("chg")),
-                      volume=number(r.get("volume_ratio_20")), reason=r.get("decision_reason"),
+                      volume=number(r.get("rvol") if r["decision"] == "BUY_CANDIDATE" and "rvol" in r
+                                    else r.get("volume_ratio_20")), reason=r.get("decision_reason"),
                       decision=r["decision"]) for r in top]
         cards.append(dict(title=name, count=count, items=items))
     return cards

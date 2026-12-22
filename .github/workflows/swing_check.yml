@@ -62,11 +62,19 @@ jobs:
           python - <<'PY'
           import yfinance as yf
           from telegram_pipeline.swing import bar_features
-          from scripts.daily_scan_and_notify import _compute_signal_frame
+          from telegram_pipeline.swing import rank_close
+          from telegram_pipeline.decisions import annotate_decisions
+          from datetime import date
+          import json,glob
+          rows=json.load(open(glob.glob('/tmp/verified/scan_rows_*_combined_merged.json')[0]))
+          potential={r['ticker']: r for r in rows if r.get('plan_state')=='조건 확인' and r.get('strength_score',0)>=70
+                     and r.get('dollar_volume_20',0)>=20_000_000 and r.get('close_rr',0)>=1.5 and r.get('risk_pct',99)<=8}
+          print('POTENTIAL',len(potential), sorted(potential))
+          observed=set()
           import pandas as pd
           n=0
-          for ticker in ['RAL','LOAR','OSPN','BJRI','FENC','MSFT','NVDA']:
-              hist=yf.Ticker(ticker).history(start="2026-09-01",end="2026-12-22",auto_adjust=True)
+          for ticker in sorted(set(potential)|{'OSPN','BJRI','FENC','MSFT','NVDA'}):
+              hist=yf.Ticker(ticker).history(start="2024-12-20",end="2026-12-22",auto_adjust=True)
               if len(hist)<22 or str(hist.index[-1].date())!='2026-12-21':
                   continue
               hist['EMA21']=hist.Close.ewm(span=21,adjust=False).mean()
@@ -75,8 +83,23 @@ jobs:
               assert m['prior_high20']==hist.High.shift(1).rolling(20).max().iloc[-1]
               assert abs(m['prior_rvol']-hist.Volume.iloc[-1]/hist.Volume.shift(1).rolling(20).mean().iloc[-1])<1e-6
               print("BARS",ticker,round(hist.Close.iloc[-1],3),m)
+              if ticker in potential:
+                  r=potential[ticker]
+                  if abs(hist.Close.iloc[-1]-r['price'])<0.01:
+                      observed.add(ticker)
+                      r.update(m)
               n+=1
-          assert n>=2
+          print('MISSING_CANDLES', sorted(set(potential)-observed))
+          assert n>=2 and set(potential)==observed
+          d=date(2026,12,21)
+          new=annotate_decisions(rank_close(rows,d),d)
+          buys=sorted([r for r in new if r['decision']=='BUY_CANDIDATE'], key=lambda r:r['qbs_rank'])
+          for r in buys:
+              assert r['ticker'] in observed
+              print('CONFIRMED', r['ticker'],r['setup'],r['qbs_score'],r['strength_score'],r['timing_score'],r['close_rr'])
+          print('CANDLE_REPLAY',len(observed),len(buys))
+          json.dump([{k:r.get(k) for k in ('ticker','setup','strength_score','timing_score','qbs_score','decision','swing_block','rvol','prior_high20','ema21_bounce','close_rr')}
+                     for r in new if r['ticker'] in observed], open('/tmp/verified/candle_check.json','w'),ensure_ascii=False,indent=2)
           PY
       - name: Save evidence
         if: ${{ !cancelled() }}
@@ -89,5 +112,6 @@ jobs:
             /tmp/verified/*.txt
             /tmp/verified/latest.json
             /tmp/verified/verification.json
+            /tmp/verified/candle_check.json
             /tmp/verified/insights.json
             /tmp/verified/performance.json
