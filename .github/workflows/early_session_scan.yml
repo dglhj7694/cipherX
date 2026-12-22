@@ -1,17 +1,17 @@
 name: Early Session Scan (10:00 ET)
 
 on:
-  schedule:
-    - cron: "0 10 * * 1-5"
-      timezone: "America/New_York"
-  workflow_dispatch:
-
+  push:
+    branches: ['ops/early-20261222']
+permissions:
+  contents: read
 concurrency:
   group: early-session-scan
   cancel-in-progress: false
 
 jobs:
   market_session:
+    if: github.run_attempt == 1 && github.event.created
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -25,7 +25,9 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install 'pandas-market-calendars>=5,<6' tzdata
       - id: clock
-        run: python -m scripts.market_clock early_session
+        run: |
+          test "$(TZ=America/New_York date +%F)" = 2026-12-22
+          python -m scripts.market_clock early_session
 
   early_session_shard:
     needs: market_session
@@ -109,8 +111,11 @@ jobs:
           python -m scripts.daily_scan_and_notify \
             --scan-mode early_session \
             --out-dir artifacts/early_session/final \
+            --skip-telegram \
             --merge-dir artifacts/early_session/merge_inputs \
             --run-stamp "$RUN_STAMP"
+
+          python -m scripts.deliver_early_once
 
       - name: Upload merged artifacts
         if: always()
