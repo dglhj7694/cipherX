@@ -391,7 +391,7 @@ Telegram 관련 값이 없으면 scheduled script의 Telegram 발송은 실패�
   - 장마감 briefing, default post-close scan, Russell2000 extended scan, 각 merge, 최종 combine-and-notify를 실행합니다.
   - default와 Russell2000 스캔은 각각 12개 shard로 나누어 실행합니다.
   - 중간 merge job은 artifact만 만들고, 마지막 combine job이 통합 CSV Telegram 발송과 `telegram-digest/post_close/latest.json` publish를 담당합니다.
-  - cron은 UTC 기준이며 US/Eastern 16:05에 맞춰 DST 기간 `5 20 * 3-11 1-5`, 표준시 기간 `5 21 * 1-3,11-12 1-5` 두 schedule을 schedule guard로 필터링합니다.
+  - 뉴욕 시간(`America/New_York`) 기준 월~금 16:05에 예약합니다. GitHub Actions가 서머타임을 반영합니다.
 
 - `pre_market_scan.yml`
   - 프리마켓 scan shard/merge 흐름을 실행합니다.
@@ -402,7 +402,7 @@ Telegram 관련 값이 없으면 scheduled script의 Telegram 발송은 실패�
 - `early_session_scan.yml`
   - 장초반 scan 흐름을 실행합니다.
 
-GitHub Actions scheduled workflow는 지연 실행될 수 있으므로 workflow 내부 schedule guard가 실제 US/Eastern 실행 창을 다시 확인합니다.
+나머지 세 워크플로는 한국 시간(`Asia/Seoul`) 기준 월~금 18시, 21시, 23시에 각각 예약합니다. 실제 시작은 GitHub Actions 대기열에 따라 늦어질 수 있습니다.
 
 ## 테스트
 
@@ -435,7 +435,7 @@ GitHub Actions scheduled workflow는 지연 실행될 수 있으므로 workflow 
 
 ## 운영 메모
 
-- GitHub Actions cron은 UTC 기준이며, 장마감 workflow는 EDT `20:05 UTC`와 EST `21:05 UTC` schedule을 함께 등록한 뒤 내부 guard로 실제 US/Eastern 16:05 실행만 허용합니다.
+- 공개 저장소에서 60일간 활동이 없으면 예약 실행이 중지될 수 있습니다. Actions에서 중지된 워크플로를 선택하고 `Enable workflow`를 누르세요.
 - Telegram 전송은 현재 scheduled script와 `telegram_pipeline.sender` 중심입니다.
 - Streamlit 앱은 사용자 분석 UI와 digest 확인 UI를 제공하고, scheduled 배치는 GitHub Actions가 담당합니다.
 - `artifacts/` 하위 산출물은 scan/briefing 실행 결과이며, 필요 시 GitHub Actions artifact로 업로드됩니다.

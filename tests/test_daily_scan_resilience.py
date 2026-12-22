@@ -250,7 +250,7 @@ class DailyScanResilienceTests(unittest.TestCase):
             self.assertTrue(meta["prev_scan_found"])
             self.assertEqual(meta["fallback_reason"], "")
 
-    def test_daily_scan_workflow_schedule_guard_and_shards(self):
+    def test_daily_scan_workflow_merges_and_shards(self):
         workflow_text = Path(".github/workflows/daily_scan_notify.yml").read_text(encoding="utf-8")
         self.assertNotIn('cron: "5 20,21 * * 1-5"', workflow_text)
         self.assertGreaterEqual(workflow_text.count("shard_index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]"), 2)
@@ -260,11 +260,11 @@ class DailyScanResilienceTests(unittest.TestCase):
 
         self.assertRegex(
             workflow_text,
-            r"merge_and_notify:\s+name:\s+merge-default-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+scan_shard\s+if:\s+\$\{\{\s*always\(\)\s*&&",
+            r"merge_and_notify:\s+name:\s+merge-default-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+scan_shard\s+if:\s+\$\{\{\s*always\(\)\s*\}\}",
         )
         self.assertRegex(
             workflow_text,
-            r"extended_merge_and_notify:\s+name:\s+merge-russell2000-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+extended_scan_shard\s+if:\s+\$\{\{\s*always\(\)\s*&&",
+            r"extended_merge_and_notify:\s+name:\s+merge-russell2000-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+extended_scan_shard\s+if:\s+\$\{\{\s*always\(\)\s*\}\}",
         )
         self.assertIn("combine_and_notify:", workflow_text)
         self.assertIn("--combine-final-dirs", workflow_text)
@@ -283,32 +283,30 @@ class DailyScanResilienceTests(unittest.TestCase):
         self.assertNotIn("DIGEST_PUBLISH_REPO", merge_block.group(0))
         self.assertNotIn("TELEGRAM_BOT_TOKEN", merge_block.group(0))
 
-    def test_daily_scan_workflow_uses_schedule_event_for_dst_guard(self):
+    def test_daily_scan_workflow_uses_new_york_time(self):
         workflow_text = Path(".github/workflows/daily_scan_notify.yml").read_text(encoding="utf-8")
-        self.assertIn('- cron: "5 20 * 3-11 1-5"', workflow_text)
-        self.assertIn('- cron: "5 21 * 1-3,11-12 1-5"', workflow_text)
-        self.assertIn("EVENT_SCHEDULE: ${{ github.event.schedule }}", workflow_text)
-        self.assertIn(
-            'expected_schedule = "5 20 * 3-11 1-5" if is_dst else "5 21 * 1-3,11-12 1-5"',
-            workflow_text,
-        )
-        self.assertNotIn("now.hour == 16", workflow_text)
+        self.assertEqual(workflow_text.count("- cron:"), 1)
+        self.assertIn('- cron: "5 16 * * 1-5"\n      timezone: "America/New_York"', workflow_text)
+        self.assertNotIn("schedule_guard", workflow_text)
+        self.assertIn("workflow_dispatch:", workflow_text)
 
     def test_early_session_workflow_uses_shared_run_stamp(self):
         workflow_text = Path(".github/workflows/early_session_scan.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(workflow_text.count('--run-stamp "$RUN_STAMP"'), 2)
         self.assertGreaterEqual(workflow_text.count("RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}"), 2)
 
-    def test_kst_scheduled_workflows_use_single_utc_cron_without_guard(self):
+    def test_kst_scheduled_workflows_use_single_seoul_cron_without_guard(self):
         workflows = {
-            ".github/workflows/pre_market_1800_scan.yml": "0 9 * * 1-5",
-            ".github/workflows/pre_market_scan.yml": "0 12 * * 1-5",
-            ".github/workflows/early_session_scan.yml": "0 14 * * 1-5",
+            ".github/workflows/pre_market_1800_scan.yml": "0 18 * * 1-5",
+            ".github/workflows/pre_market_scan.yml": "0 21 * * 1-5",
+            ".github/workflows/early_session_scan.yml": "0 23 * * 1-5",
         }
         for path, cron in workflows.items():
             with self.subTest(path=path):
                 workflow_text = Path(path).read_text(encoding="utf-8")
-                self.assertIn(f'- cron: "{cron}"', workflow_text)
+                self.assertEqual(workflow_text.count("- cron:"), 1)
+                self.assertIn(f'- cron: "{cron}"\n      timezone: "Asia/Seoul"', workflow_text)
+                self.assertIn("workflow_dispatch:", workflow_text)
                 self.assertNotIn("schedule_guard:", workflow_text)
                 self.assertNotIn("needs.schedule_guard", workflow_text)
 

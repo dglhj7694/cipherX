@@ -2,8 +2,8 @@ name: Pre-Market 18:00 Realtime Scan
 
 on:
   schedule:
-    # 18:00 KST = 09:00 UTC (KST has no daylight saving time)
-    - cron: "0 9 * * 1-5"
+    - cron: "0 18 * * 1-5"
+      timezone: "Asia/Seoul"
   workflow_dispatch:
 
 concurrency:

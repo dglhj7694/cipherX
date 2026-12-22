@@ -2,8 +2,8 @@ name: Early Session Scan (23:00 KST)
 
 on:
   schedule:
-    # 23:00 KST = 14:00 UTC (KST has no daylight saving time)
-    - cron: "0 14 * * 1-5"
+    - cron: "0 23 * * 1-5"
+      timezone: "Asia/Seoul"
   workflow_dispatch:
 
 concurrency:
