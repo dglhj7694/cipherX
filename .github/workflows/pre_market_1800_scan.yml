@@ -1,8 +1,10 @@
 name: Pre-Market 18:00 Realtime Scan
 
 on:
-  push:
-    branches: ["audit/scanners-20261222-a2602ac"]
+  schedule:
+    - cron: "0 18 * * 1-5"
+      timezone: "Asia/Seoul"
+  workflow_dispatch:
 
 concurrency:
   group: pre-market-1800-scan
@@ -58,6 +60,8 @@ jobs:
     needs: pm1800_shard
     if: ${{ always() }}
     env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - name: Checkout
@@ -83,7 +87,6 @@ jobs:
       - name: Merge and Notify
         run: |
           python -m scripts.realtime_premarket_scan \
-            --skip-telegram \
             --out-dir artifacts/pm1800/final \
             --merge-dir artifacts/pm1800/merge_inputs \
             --scan-label "프리마켓 18시 실시간 스캔"
