@@ -100,6 +100,28 @@ def annotate_decisions(rows, day, mode="post_close"):
     return result
 
 
+def close_groups(rows):
+    """Rank once per group with deterministic ties for Telegram and the home page."""
+    for name, field, match, order in (
+        ("매수 검토", "decision", "BUY_CANDIDATE", lambda r: int(r["qbs_rank"])),
+        ("거래량 동반 강세", "market_direction", "STRONG", lambda r: -float(r["chg"])),
+        ("거래량 동반 약세", "market_direction", "WEAK", lambda r: float(r["chg"])),
+    ):
+        pool = [r for r in rows if r.get(field) == match and r.get("scan_status") != "skipped"]
+        pool.sort(key=lambda r: (order(r), r["ticker"]))
+        yield name, len(pool), pool[:5]
+
+
+def snapshot_cards(rows):
+    cards = []
+    for name, count, top in close_groups(rows):
+        items = [dict(ticker=r["ticker"], change=number(r.get("chg")),
+                      volume=number(r.get("volume_ratio_20")), reason=r.get("decision_reason"),
+                      decision=r["decision"]) for r in top]
+        cards.append(dict(title=name, count=count, items=items))
+    return cards
+
+
 def short_report(rows, day, title, *, mode="post_close", total=None):
     valid = [r for r in rows if r.get("scan_status") != "skipped"]
     size = len(rows) if total is None else total
@@ -112,9 +134,10 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
         lines[2] = "조건 통과 종목 중 " + lines[2]
     if not valid:
         return "\n".join(lines + ["분석 가능한 종목이 없어 판단을 보류합니다."])
-    def add(name, pool, key, close=False):
-        lines.extend(["", f"{name}  {len(pool):,}개 중 최대 5개" if pool else f"{name}  해당 없음"])
-        for r in sorted(pool, key=lambda r: (key(r), r["ticker"]))[:5]:
+
+    def add(name, count, top, close=False):
+        lines.extend(["", f"{name}  {count:,}개 중 최대 5개" if count else f"{name}  해당 없음"])
+        for r in top:
             volume = number(r.get("volume_ratio_20"))
             vol = f"{volume:.2f}배" if volume is not None else "미확인"
             if mode == "pre_market":
@@ -132,17 +155,16 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
                 reason = f"5일 {float(r['chg_5d']):+.2f}% · {reason or '관찰'}"
             lines.append(f"• {r['ticker']} {float(r['chg']):+.2f}% · {vol} · {reason or '관찰'}")
     if mode == "post_close":
-        add("매수 검토", [r for r in valid if r.get("decision") == "BUY_CANDIDATE"],
-            lambda r: int(r["qbs_rank"]), True)
-        lines.append("기본 매수·진입 심사·QBS 통과, 위험 경고 없음. 주문 전 손절·목표 확인")
-    else:
-        lines.append("미확정 시세입니다. 매수 판단은 보류합니다.")
-    if mode == "post_close":
-        add("거래량 동반 강세", [r for r in valid if r.get("market_direction") == "STRONG"], lambda r: -r["chg"])
-        add("거래량 동반 약세", [r for r in valid if r.get("market_direction") == "WEAK"], lambda r: r["chg"])
+        for index, (name, count, top) in enumerate(close_groups(valid)):
+            add(name, count, top, close=index == 0)
+            if index == 0:
+                lines.append("기본 매수·진입 심사·QBS 통과, 지정 경고 없음. 주문 전 손절·목표 확인")
         lines.append("종가 $5 이상 · 일평균 $2천만 이상 · 거래량 1.5배 이상 · 1일/5일 방향 일치")
     else:
-        add("상승 관찰", [r for r in valid if r["chg"] > 0], lambda r: -r["chg"])
-        add("하락 관찰", [r for r in valid if r["chg"] < 0], lambda r: r["chg"])
+        lines.append("미확정 시세입니다. 매수 판단은 보류합니다.")
+        for name, sign in (("상승 관찰", 1), ("하락 관찰", -1)):
+            pool = [r for r in valid if sign * r["chg"] > 0]
+            pool.sort(key=lambda r: (-sign * r["chg"], r["ticker"]))
+            add(name, len(pool), pool[:5])
     lines.append("전체 종목과 판단 근거는 CSV 참고")
     return "\n".join(lines)

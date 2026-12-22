@@ -24,6 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.quote_retry import retry_cache_lock
 from scripts.market_clock import in_window, last_close
 from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
@@ -1219,6 +1220,7 @@ def build_scan_universe(
     }
 
 
+@retry_cache_lock
 def _compute_signal_frame(ticker: str, *, bias_mode: str, history_period: str = "2y") -> Any | None:
     history = yf.Ticker(ticker).history(period=history_period, auto_adjust=True)
     if history is None or history.empty:

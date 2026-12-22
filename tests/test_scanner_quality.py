@@ -7,15 +7,28 @@ import unittest
 import pandas as pd
 
 from scripts.daily_scan_and_notify import _sufficient_coverage
+from scripts.quote_retry import retry_cache_lock
+from unittest.mock import Mock, patch
 from scripts.market_clock import NY, in_window, last_close
 from scripts.realtime_premarket_scan import premarket_bars, verify_premarket_shards
-from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
+from telegram_pipeline.decisions import annotate_decisions, price_error, short_report, snapshot_cards
 from telegram_pipeline.scan_taxonomy import _superseded
 
 DAY = date(2026, 12, 21)
 
 
 class ScannerQualityTest(unittest.TestCase):
+    @patch("scripts.quote_retry.time.sleep")
+    def test_lock_retry_is_bounded(self, sleep):
+        fetch = Mock(side_effect=[RuntimeError("database is locked"), 42])
+        self.assertEqual(retry_cache_lock(fetch)(), 42)
+        sleep.assert_called_once_with(0.25)
+        for cause, calls in (("database is locked", 3), ("bad ticker", 1)):
+            fail = Mock(side_effect=RuntimeError(cause))
+            with self.assertRaises(RuntimeError):
+                retry_cache_lock(fail)()
+            self.assertEqual(fail.call_count, calls)
+
     def test_clock(self):
         self.assertFalse(in_window(datetime(2026, 12, 25, 10, tzinfo=NY), "early_session"))
         self.assertEqual(last_close(datetime(2026, 12, 25, 16, tzinfo=NY)), date(2026, 12, 24))
@@ -78,6 +91,19 @@ class ScannerQualityTest(unittest.TestCase):
             self.assertNotEqual(item["decision"], "BUY_CANDIDATE")
         self.assertEqual(annotate_decisions([row], DAY, "early_session")[0]["decision"], "WATCH")
         self.assertEqual(annotate_decisions([row | dict(chg=-1, chg_5d=-2)], DAY)[0]["decision"], "RISK")
+
+    def test_dashboard_matches_decisions(self):
+        from app_ui.pages import home_page
+        row = dict(ticker="TEST", decision="RISK", market_direction="STRONG", chg=12.5,
+                   volume_ratio_20=3, decision_reason="<warning>")
+        cards = snapshot_cards([row])
+        self.assertEqual([c["count"] for c in cards], [0, 1, 0])
+        payload = {"briefing_refs": {"decision_cards": cards, "decision_summary": "report"}}
+        digest = home_page.telegram_digest_from_payload(payload)
+        markup = home_page._decision_cards_html(digest)
+        self.assertIn("TEST", markup)
+        self.assertIn("&lt;warning&gt;", markup)
+        self.assertEqual(home_page.build_telegram_digest_message(payload), "report")
 
     def test_opposite_turn_dates(self):
         row = dict(utbot_buy_last_date=str(DAY), utbot_sell_last_date="2026-12-18")

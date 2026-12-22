@@ -58,6 +58,9 @@ def replay(root, out):
     assert not stats["conflicts"] and all(not entry_block(r, day) for r in buys)
     assert set(tickers) == {r["ticker"] for r in rows if r.get("qbs_bucket") == "BUY_NOW"}
     assert sections["qbs_buy_now"] == tickers[:20] and len(summary) < 3500
+    cards = digest["briefing_refs"]["decision_cards"]
+    assert [i["ticker"] for i in cards[0]["items"]] == tickers[:5]
+    assert [c["count"] for c in cards] == [len(buys), stats["directions"]["STRONG"], stats["directions"]["WEAK"]]
     if stamp == "50994690608-1":
         assert (len(rows), len(valid), str(day)) == (3092, 3040, "2026-12-21")
 

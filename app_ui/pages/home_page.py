@@ -376,7 +376,8 @@ def telegram_digest_from_payload(payload: Optional[Mapping[str, Any]]) -> Telegr
 
 
 def build_telegram_digest_message(payload: Optional[Mapping[str, Any]]) -> str:
-    return build_main_message(telegram_digest_from_payload(payload))
+    digest = telegram_digest_from_payload(payload)
+    return digest.briefing_refs.get("decision_summary") or build_main_message(digest)
 
 
 def _visible_telegram_sections(digest: TelegramDigest) -> list[TelegramSection]:
@@ -2091,8 +2092,7 @@ def _telegram_summary_badges_html(digest: TelegramDigest, *, source_label: str, 
     badges = [
         _badge_html(digest.scan_label or digest.scan_mode or "post-close", "accent"),
         _badge_html(source_label, source_tone),
-        _badge_html("구조 유지", "info"),
-        _badge_html("TTL 900s", "muted"),
+        _badge_html("15분 캐시", "muted"),
     ]
     if bool(refs.get("combined_universe")):
         badges.append(_badge_html("통합", "positive"))
@@ -2456,6 +2456,30 @@ def _render_telegram_section_table(section: TelegramSection) -> None:
     )
 
 
+def _decision_cards_html(digest: TelegramDigest) -> str:
+    cards = []
+    for group in digest.briefing_refs.get("decision_cards") or []:
+        body = []
+        for item in group.get("items", [])[:5]:
+            change = _format_float(item.get("change"), signed=True, suffix="%")
+            volume = _format_float(item.get("volume"), suffix="배")
+            body.append(
+                "<div style='border-top:1px solid #334155;padding:8px 0'>"
+                f"<strong>{_html_text(item.get('ticker'))}</strong> · {change} · {volume}<br>"
+                f"<small style='color:#cbd5e1'>{_html_text(item.get('reason'))}</small></div>"
+            )
+        cards.append(
+            "<div class='cpx-digest-summary' style='color:#f1f5f9;margin:0'>"
+            f"<h4 style='color:#93c5fd;padding:0 0 10px'>{_html_text(group.get('title'))}"
+            f" · {_safe_int(group.get('count'), 0)}개</h4>"
+            + ("".join(body) or "해당 없음") + "</div>"
+        )
+    if not cards:
+        return ""
+    return ("<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));"
+            "gap:12px'>" + "".join(cards) + "</div>")
+
+
 def _render_telegram_message_board(
     payload: Mapping[str, Any],
     *,
@@ -2471,6 +2495,11 @@ def _render_telegram_message_board(
     if digest_result.get("error") and source == "cache":
         st.caption(f"원격 갱신 실패로 마지막 성공 캐시를 표시 중입니다: {digest_result['error']}")
 
+    cards = _decision_cards_html(digest)
+    if cards:
+        _render_digest_html(cards)
+        st.caption("각 목록은 상위 5개까지 표시합니다. 등락률은 전일 대비, 거래량은 20일 평균 대비입니다. "
+                   "강세와 약세는 가격 흐름이며 매수 검토에는 별도의 위험 심사를 적용합니다.")
     _render_telegram_visual_board(digest, on_select_ticker=on_select_ticker)
 
     st.markdown(

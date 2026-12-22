@@ -21,6 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.quote_retry import retry_cache_lock
 from scripts.market_clock import in_window, last_close
 from telegram_pipeline.decisions import short_report
 from config import DEFAULT_BIAS_MODE, resolve_bias_mode
@@ -188,6 +189,7 @@ def premarket_bars(intra, now):
     return data
 
 
+@retry_cache_lock
 def fetch_and_synthesize_daily(ticker: str) -> tuple[pd.DataFrame | None, dict[str, Any] | None]:
     tkr = yf.Ticker(ticker)
 

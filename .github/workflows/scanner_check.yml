@@ -33,6 +33,27 @@ jobs:
       - name: Rebuild and audit combined report
         if: ${{ !cancelled() && hashFiles('tools/replay_scanner.py') != '' }}
         run: python -m tools.replay_scanner /tmp/replay /tmp/verified
+      - name: Retrieve early snapshot
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50994690563
+          name: early-session-final-50994690563
+          path: /tmp/early
+      - name: Reject previous-session quotes during the open
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          import json, pathlib, datetime
+          from scripts.daily_scan_and_notify import _build_early_session_sections, _sufficient_coverage, US_EASTERN, KST
+          rows = json.loads(next(pathlib.Path("/tmp/early").rglob("scan_rows*json")).read_text())
+          at = datetime.datetime(2026,12,22,10,0,tzinfo=US_EASTERN).astimezone(KST)
+          result = _build_early_session_sections(rows,run_at_kst=at,volume_threshold=0.125)
+          valid = [r for r in result["rows"] if r["scan_status"] != "skipped"]
+          print("EARLY_CHECK", len(rows), len(valid))
+          assert not valid and not _sufficient_coverage(len(valid), len(rows))
+          PY
       - name: Check a small live premarket sample without publishing
         if: ${{ !cancelled() }}
         run: |
@@ -41,18 +62,22 @@ jobs:
           now = datetime.now(US_EASTERN)
           if in_window(now, "pre_market"):
               symbols = ["SPY","NVDA","MU","AMD","PLTR"]
-              result = scan_universe(symbols, 3, DEFAULT_BIAS_MODE, 20000, 0, now.astimezone(KST))
-              print("SAMPLE_FILTER", [(row["ticker"], row["pm_asof_et"]) for row in result.rows], result.skips)
-              tv = fetch_tv_pm_volumes(symbols)
-              for symbol in symbols:
-                  frame, metrics = fetch_and_synthesize_daily(symbol)
-                  if frame is None:
-                      print("SAMPLE", symbol, metrics)
-                      continue
-                  stamp = datetime.fromisoformat(metrics["pm_asof_et"])
-                  assert stamp.date() == now.date() and stamp.hour >= 4
-                  assert frame.iloc[-1].High == metrics["pm_high"]
-                  print("SAMPLE", symbol, stamp, metrics["pm_close"], metrics["change_pct"], metrics["pm_volume_yf"], tv.get(symbol))
+              import scripts.realtime_premarket_scan as pm
+              pm.build_scan_universe = lambda **kw: {"tickers":symbols}
+              for i in range(2):
+                  sys.argv = ["pm","--shard-count","2","--shard-index",str(i),"--skip-telegram","--out-dir",f"/tmp/quotes/{i}"]
+                  pm.main()
+              sys.argv = ["pm","--merge-dir","/tmp/quotes","--skip-telegram","--out-dir","/tmp/verified"]
+              pm.main()
+              for p in Path("/tmp/quotes").rglob("scan_skips*json"):
+                  print("SAMPLE_SKIP", p.read_text())
+              rows=json.loads(Path("/tmp/verified/scan_rows_merged.json").read_text())
+              print("SAMPLE_MERGED",len(rows))
+              print(Path("/tmp/verified/premarket_summary.txt").read_text())
+              for row in rows:
+                  stamp=datetime.fromisoformat(row["pm_asof_et"])
+                  assert stamp.date() == now.date() and stamp.hour >=4 and row["decision"]=="WATCH"
+                  print("SAMPLE",row["ticker"],stamp,row["pm_volume_source"])
           PY
       - name: Save verification evidence
         if: ${{ !cancelled() }}
