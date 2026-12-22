@@ -3,7 +3,7 @@ from statistics import median
 
 from sectors import SECTOR_GROUPS
 from services.beginner_trade_guide import build_beginner_trade_guide
-from .decisions import number
+from .decisions import number, price_error
 from .rankers import is_truthy
 
 # Exclude portfolios and curated watchlists from cross-theme comparisons.
@@ -55,6 +55,20 @@ def _participation(rows):
     }
 
 
+def profile_health(artifacts, day, prior):
+    health = []
+    for source in artifacts:
+        profile = source["primary_profile"]
+        rows = source["rows"]
+        count = len({r["ticker"] for r in rows})
+        valid = len({r["ticker"] for r in rows if r.get("scan_status") != "skipped" and not price_error(r, day)})
+        baseline = prior.get(profile)
+        if not count or valid < count * 0.8 or (baseline and count < baseline * 0.8):
+            raise RuntimeError(f"Insufficient {profile} coverage: {valid}/{count}, prior={baseline}")
+        health.append(dict(profile=profile, count=count, valid=valid, previous=baseline))
+    return health
+
+
 def enrich_close(rows, groups=None):
     valid = {r["ticker"]: r for r in rows if r.get("quality_checked") and number(r.get("chg")) is not None}
     if not valid:
@@ -83,7 +97,14 @@ def enrich_close(rows, groups=None):
             direction = "강세"
         elif edge < 0 and stats["median_5d"] < 0 and stats["advancing_pct"] <= 40:
             direction = "약세"
-        themes.append(dict(stats, theme=name, total=len(universe), spread5=edge, direction=direction))
+        elif edge > 0 and stats["median_5d"] > 0 and stats["median_1d"] < 0:
+            direction = "강세 후 조정"
+        elif edge < 0 and stats["median_5d"] < 0 and stats["median_1d"] > 0:
+            direction = "약세 후 반등"
+        leaders = sorted(members, key=lambda t: -float(valid[t]["chg"]))
+        movers = leaders if stats["median_1d"] >= 0 else leaders[::-1]
+        themes.append(dict(stats, theme=name, total=len(universe), spread5=edge, direction=direction,
+                           movers=", ".join(f"{t} {float(valid[t]['chg']):+.1f}%" for t in movers[:3])))
     themes.sort(key=lambda x: (-x["spread5"], x["theme"]))
     plans = []
     for ticker, row in valid.items():
@@ -102,15 +123,16 @@ def report_context(context, performance):
     b = context["breadth"]
     ma = f"{b['above20_pct']}%" if b["above20_pct"] is not None else "미확인"
     lines = [f"시장 폭 · {context['regime']} · 상승 {b['advancing_pct']}% · 20일선 위 {ma}"]
-    for direction in ("강세", "약세"):
+    for direction in ("강세", "약세", "강세 후 조정", "약세 후 반등"):
         found = [t for t in context["themes"] if t["direction"] == direction]
-        if direction == "약세":
+        if direction.startswith("약세"):
             found.reverse()
         if found:
             labels = [f"{t['theme']} {t['median_5d']:+.1f}%" for t in found[:3]]
             lines.append(f"{direction} 테마(5일 중앙값) · " + ", ".join(labels))
     if context["plans"]:
-        lines.extend(["", "조건부 계획 · 진입 / 무효화 / 1차 목표 (USD)"])
+        ready = sum(p["plan_state"] == "조건 확인" for p in context["plans"])
+        lines.extend(["", f"진입 조건 충족 {ready}개 · 조건가 / 무효화 / 1차 목표 (USD)"])
         ordered = sorted(context["plans"], key=lambda p: (p["plan_state"] != "조건 확인", p["rank"]))
         for p in ordered[:5]:
             detail = ""

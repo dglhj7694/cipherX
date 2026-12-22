@@ -35,6 +35,21 @@ jobs:
         run: |
           python -m tools.replay_scanner /tmp/replay /tmp/verified
           cp /tmp/verified/telegram_digest/post_close/latest.json /tmp/verified/
+      - name: Render updated dashboard with actual scanner output
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          from streamlit.testing.v1 import AppTest
+          app = AppTest.from_string("""
+          import json
+          from app_ui.pages.home_page import _render_close_insights
+          data=json.load(open('/tmp/verified/latest.json'))
+          _render_close_insights(data['briefing_refs'])
+          """).run(timeout=60)
+          assert not app.exception, app.exception
+          print("DASHBOARD", [x.label for x in app.tabs], [len(d.value) for d in app.dataframe])
+          assert len(app.tabs)==3 and len(app.dataframe[0].value)==8
+          PY
       - name: Check live data access and prior snapshot
         if: ${{ !cancelled() }}
         env:

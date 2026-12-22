@@ -40,6 +40,15 @@ def replay(root, out):
                  exclusions=Counter(r["scan_skip_reason"] for r in rows if r["decision"] == "NO_DATA"),
                  candidates=tickers, shown=sections["qbs_buy_now"], chars=len(summary),
                  conflicts=sorted(set(tickers) & risk))
+    refs = digest["briefing_refs"]
+    info = read(out / "insights.json")
+    perf = read(out / "performance.json")
+    assert info == refs["insights"] and perf == refs["performance"]
+    assert [p["ticker"] for p in info["plans"]] == tickers
+    assert [p["ticker"] for p in perf["days"][str(day)]] == tickers
+    assert info["breadth"]["count"] == len(valid)
+    assert all(not g["n"] and g["pending"] == len(buys) for g in perf["summary"].values())
+    stats.update(themes=len(info["themes"]), plan_states=Counter(p["plan_state"] for p in info["plans"]))
     evidence = json.dumps(stats, ensure_ascii=False)
     print("VERIFIED", evidence)
     print(summary)
@@ -62,6 +71,8 @@ def replay(root, out):
     assert [i["ticker"] for i in cards[0]["items"]] == tickers[:5]
     assert [c["count"] for c in cards] == [len(buys), stats["directions"]["STRONG"], stats["directions"]["WEAK"]]
     if stamp == "50994690608-1":
+        assert len(tickers) == 8 and stats["plan_states"]["조건 확인"] == 2
+        assert stats["themes"] > 0
         assert (len(rows), len(valid), str(day)) == (3092, 3040, "2026-12-21")
 
 

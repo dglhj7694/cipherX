@@ -26,7 +26,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from scripts.quote_retry import retry_cache_lock
 from scripts.market_clock import in_window, last_close
-from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, report_context
+from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health, report_context
 from telegram_pipeline.outcomes import track
 from telegram_pipeline.publisher import previous_close
 from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
@@ -3850,7 +3850,9 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     if not _sufficient_coverage(analyzed_count, csv_row_count):
         raise RuntimeError(f"Insufficient valid close data: {analyzed_count}/{csv_row_count}. Publication blocked.")
     previous, blob = previous_close(latest_session_date) if publish_enabled else ({}, None)
+    insights["profiles"] = profile_health(artifacts, latest_session_date, previous.get("profile_sizes", {}))
     performance = track(latest_session_date, insights.get("plans", []), previous)
+    performance["profile_sizes"] = {h["profile"]: h["count"] for h in insights["profiles"]}
     write_json(insights, out_dir=out_dir, filename="insights.json")
     write_json(performance, out_dir=out_dir, filename="performance.json")
     digest_metadata = {

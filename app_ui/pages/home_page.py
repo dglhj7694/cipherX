@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from scripts.market_clock import NY, last_close
 import html
 import json
 import os
@@ -11,6 +10,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 import requests
 import streamlit as st
 
+from scripts.market_clock import NY, last_close
 from telegram_pipeline.contracts import TelegramCandidate, TelegramDigest, TelegramSection
 from telegram_pipeline.aggressive_next_day_ranker import AGGRESSIVE_NEXT_DAY_SECTION_KEYS
 from telegram_pipeline.early_reversal_ranker import EARLY_REVERSAL_KEY
@@ -2480,6 +2480,9 @@ def _render_close_insights(refs):
     st.subheader(f"시장 폭 · {info['regime']}")
     st.caption(f"상승 {breadth['advancing_pct']}%  ·  20일선 위 "
                f"{_format_float(breadth['above20_pct'], 1, suffix='%')}  ·  52주 신고가 {breadth['highs']}개")
+    if info.get("profiles"):
+        st.caption("종목군별 유효 / 수집 (중복 포함)  ·  " + "  ·  ".join(
+            f"{h['profile']} {h['valid']:,} / {h['count']:,}" for h in info["profiles"]))
     plan_tab, theme_tab, result_tab = st.tabs(["진입 조건", "테마 강약", "신호 성과"])
     with plan_tab:
         plans = info["plans"]
@@ -2496,10 +2499,11 @@ def _render_close_insights(refs):
             st.caption("손익비는 1차 목표까지의 상승폭을 무효화 가격까지의 하락폭으로 나눈 값입니다.")
     with theme_tab:
         st.caption("5일 수익률 중앙값과 전체 분석 종목 중앙값의 차이로 정렬합니다. "
+                   "당일 중앙값이 음수면 하락률, 그 외에는 상승률 순으로 대표 종목을 표시합니다. "
                    "등록 종목 중 60% 이상이면서 5개 이상 분석된 테마만 표시합니다. 테마 간 중복이 있습니다.")
         if info["themes"]:
             st.dataframe([{"테마": t["theme"], "분류": t["direction"], "5일 차이(%p)": t["spread5"],
-                           "5일(%)": t["median_5d"], "당일(%)": t["median_1d"], "상승 비중(%)": t["advancing_pct"],
+                           "5일(%)": t["median_5d"], "당일 대표 종목": t.get("movers", ""), "당일(%)": t["median_1d"], "상승 비중(%)": t["advancing_pct"],
                            "20일선 위(%)": t["above20_pct"], "거래량(배)": t["median_volume"],
                            "신고가": t["highs"], "분석/등록": f"{t['count']}/{t['total']}"}
                           for t in info["themes"]], hide_index=True, width="stretch")
