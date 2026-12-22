@@ -1879,7 +1879,7 @@ class DailyScanNotifyTests(unittest.TestCase):
         row = {
             "ticker": "AAA",
             "price": 100.0,
-            "chg_value": 1.0,
+            "session_prev_close": 100 / 1.01, "chg_value": 100 - 100 / 1.01,
             "chg": 1.0,
             "scan_score": 180.0,
             "strength": 20.0,
@@ -1944,7 +1944,7 @@ class DailyScanNotifyTests(unittest.TestCase):
             return {
                 "ticker": ticker,
                 "price": 100.0,
-                "chg_value": 1.0,
+                "session_prev_close": 100 / 1.01, "chg_value": 100 - 100 / 1.01,
                 "chg": 1.0,
                 "scan_score": score,
                 "strength": score / 10.0,
@@ -2065,7 +2065,7 @@ class DailyScanNotifyTests(unittest.TestCase):
             {
                 "ticker": "AAA",
                 "price": 100.0,
-                "chg_value": 1.5,
+                "session_prev_close": 100 / 1.015, "chg_value": 100 - 100 / 1.015,
                 "chg": 1.5,
                 "scan_score": 200.0,
                 "es": 75.0,
@@ -2081,7 +2081,7 @@ class DailyScanNotifyTests(unittest.TestCase):
             {
                 "ticker": "BBB",
                 "price": 50.0,
-                "chg_value": 0.2,
+                "session_prev_close": 50 / 1.004, "chg_value": 50 - 50 / 1.004,
                 "chg": 0.4,
                 "scan_score": 150.0,
                 "es": 60.0,

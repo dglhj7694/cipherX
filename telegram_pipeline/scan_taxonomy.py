@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Iterable, Mapping
 
-from .rankers import is_truthy, safe_float, same_session_buy_turn, same_session_sell_turn
+from .rankers import parse_iso_date, is_truthy, safe_float, same_session_buy_turn, same_session_sell_turn
 
 SCAN_TAXONOMY_LIMIT = 20
 SCAN_TAXONOMY_SECTION_PREFIX = "scan_taxonomy_"
@@ -32,11 +32,11 @@ SCAN_TAXONOMY_TABS: tuple[ScanTaxonomyTab, ...] = (
     ScanTaxonomyTab("buy_turn", "매수전환", "RECLAIM_BUY", "20/50선 회복 또는 전환 신호 + 거래량/모멘텀 확인"),
     ScanTaxonomyTab("rise_ready", "상승대기", "WATCH_EXPLOSION", "압축 + 추세 유지 + 상방 압력"),
     ScanTaxonomyTab("trend_continue", "상승지속", "TREND_FOLLOW", "정배열/ADX/RS 기반 추세 지속"),
-    ScanTaxonomyTab("buy_now", "지금매수", "STRONG_BUY_NOW", "상승추세 + 눌림/지지 + 반전/거래량"),
+    ScanTaxonomyTab("buy_now", "매수 패턴", "STRONG_BUY_NOW", "상승추세 + 눌림/지지 + 반전/거래량"),
     ScanTaxonomyTab("pullback", "눌림목", "BUY_ON_PULLBACK", "강한 종목의 단기 조정 후 재진입"),
     ScanTaxonomyTab("pre_breakout", "돌파직전", "WATCH_EXPLOSION", "고점 근처 압축 + 거래량 대기"),
     ScanTaxonomyTab("breakout_confirm", "돌파확인", "BUY_ON_BREAKOUT", "돌파/신고가 + 거래량 + 종가 강세"),
-    ScanTaxonomyTab("accumulation", "기관매집", "ACCUMULATION", "Pocket Pivot/CMF/OBV 기반 수급 축적"),
+    ScanTaxonomyTab("accumulation", "거래량 매집 패턴", "ACCUMULATION", "Pocket Pivot/CMF/OBV 기반 수급 축적"),
     ScanTaxonomyTab("rebreakout", "재돌파", "RECLAIM_BUY", "이탈 후 20/50선 또는 전환 신호 빠른 회복"),
     ScanTaxonomyTab("gap_and_go", "갭앤고", "GAP_AND_GO", "갭업 후 갭 유지 추정 + 거래량 동반"),
     ScanTaxonomyTab("speculative_satellite", "초고변동 위성", "SPECULATIVE_SATELLITE", "고변동/급등/거래량 위성 후보"),
@@ -213,6 +213,19 @@ def _parse_detected_signals(raw_value: Any) -> list[Mapping[str, Any]]:
             if isinstance(parsed, (list, tuple)):
                 return [item for item in parsed if isinstance(item, Mapping)]
     return []
+
+
+def _superseded(row, day):
+    """Ignore an old turn only when the opposite turn is strictly newer."""
+    stale = set()
+    for buy, sell, buy_field, sell_field in (
+        ("UTBot_Buy", "UTBot_Sell", "utbot_buy_last_date", "utbot_sell_last_date"),
+        ("Hull_Turn_Bull", "Hull_Turn_Bear", "hull_turn_bull_last_date", "hull_turn_bear_last_date"),
+    ):
+        b, s = parse_iso_date(row.get(buy_field)), parse_iso_date(row.get(sell_field))
+        if b and s and max(b, s) <= day and b != s:
+            stale.add(sell if b > s else buy)
+    return stale
 
 
 def _signal_keys(row: Mapping[str, Any]) -> set[str]:
@@ -550,7 +563,12 @@ def evaluate_scan_taxonomy(row: Mapping[str, Any], *, target_date: date) -> dict
     if _is_skipped(row_dict) or not _ticker(row_dict):
         return empty
 
-    signals = _signal_keys(row_dict)
+    stale = _superseded(row_dict, target_date)
+    signals = _signal_keys(row_dict) - stale
+    for key, field in (("UTBot_Sell", "utbot_sell_recent"), ("Hull_Turn_Bear", "hull_turn_bear_recent"),
+                       ("UTBot_Buy", "utbot_buy_recent"), ("Hull_Turn_Bull", "hull_turn_bull_recent")):
+        if key in stale:
+            row_dict[field] = False
     risk_flags = _risk_flags(row_dict, signals, target_date)
     avoid = _avoid(row_dict, risk_flags)
     buy_turn = _buy_turn(row_dict, signals, target_date)

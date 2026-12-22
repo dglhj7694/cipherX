@@ -14,7 +14,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  market_session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.clock.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'pandas-market-calendars>=5,<6' tzdata
+      - id: clock
+        run: python -m scripts.market_clock post_close
+
   market_briefing_notify:
+    needs: market_session
+    if: ${{ needs.market_session.outputs.run == 'true' }}
     name: market-briefing-notify
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -56,8 +74,9 @@ jobs:
     name: scan-shard-${{ matrix.shard_index }}
     runs-on: ubuntu-latest
     needs:
+      - market_session
       - market_briefing_notify
-    if: ${{ always() }}
+    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -102,8 +121,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs:
+      - market_session
       - scan_shard
-    if: ${{ always() }}
+    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     env:
       PYTHONPATH: ${{ github.workspace }}
       RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -149,9 +169,10 @@ jobs:
     name: extended-scan-shard-${{ matrix.shard_index }}
     runs-on: ubuntu-latest
     needs:
+      - market_session
       - market_briefing_notify
       - merge_and_notify
-    if: ${{ always() }}
+    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -197,8 +218,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs:
+      - market_session
       - extended_scan_shard
-    if: ${{ always() }}
+    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     env:
       PYTHONPATH: ${{ github.workspace }}
       RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -246,9 +268,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs:
+      - market_session
       - merge_and_notify
       - extended_merge_and_notify
-    if: ${{ always() }}
+    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

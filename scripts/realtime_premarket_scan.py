@@ -21,6 +21,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.quote_retry import retry_cache_lock
+from scripts.market_clock import in_window, last_close
+from telegram_pipeline.decisions import short_report
 from config import DEFAULT_BIAS_MODE, resolve_bias_mode
 from engine import _ensure_runtime_combo_registry, detect_all_signals
 from indicators import compute_indicators
@@ -76,8 +79,8 @@ DEFAULT_SUMMARY_LIMIT = 30
 PREMARKET_CORE_TOP_N = 20
 PREMARKET_SUMMARY_SECTION_TOTAL = 13
 PREMARKET_GAP_MOMENTUM_SECTION_NAME = "갭상승 모멘텀 Top20"
-PREMARKET_INFLOW_SECTION_NAME = "시총대비 집중 자금 유입 Top20"
-PREMARKET_OPTIMAL_ENTRY_SECTION_NAME = "현시점 최적진입 Top20 (21시 전용)"
+PREMARKET_INFLOW_SECTION_NAME = "시총 대비 장전 거래대금 Top20"
+PREMARKET_OPTIMAL_ENTRY_SECTION_NAME = "장전 관찰 후보 Top20"
 PREMARKET_GAP_MOMENTUM_INDEX_TITLE = "갭상승모멘텀"
 PREMARKET_INFLOW_INDEX_TITLE = "집중유입"
 PREMARKET_OPTIMAL_ENTRY_INDEX_TITLE = "최적진입"
@@ -169,6 +172,24 @@ def _parse_iso_date(value: Any) -> date | None:
         return None
 
 
+def premarket_bars(intra, now):
+    """Keep only today's observed pre-open bars, in exchange time."""
+    if intra.index.tz is None or not in_window(now, "pre_market"):
+        return intra.iloc[:0]
+    local = now.astimezone(US_EASTERN)
+    start = local.replace(hour=4, minute=0, second=0, microsecond=0)
+    data = intra.tz_convert(US_EASTERN).sort_index(kind="stable")
+    data = data.loc[(data.index >= start) & (data.index <= local)]
+    data = data.loc[~data.index.duplicated(keep="last")]
+    prices = data[["Open", "High", "Low", "Close"]]
+    data = data.loc[(prices > 0).all(axis=1) & (prices < math.inf).all(axis=1)
+                    & (data.Volume >= 0) & (data.Volume < math.inf)]
+    if data.empty or (local - data.index[-1]).total_seconds() > 1200:
+        return data.iloc[:0]
+    return data
+
+
+@retry_cache_lock
 def fetch_and_synthesize_daily(ticker: str) -> tuple[pd.DataFrame | None, dict[str, Any] | None]:
     tkr = yf.Ticker(ticker)
 
@@ -182,10 +203,7 @@ def fetch_and_synthesize_daily(ticker: str) -> tuple[pd.DataFrame | None, dict[s
 
     us_now = datetime.now(US_EASTERN)
     today_date = us_now.date()
-    market_open = datetime.combine(today_date, US_MARKET_OPEN_ET, tzinfo=US_EASTERN)
-    if intra.index.tz is not None:
-        market_open = market_open.astimezone(intra.index.tz)
-    intra_pm = intra[intra.index < pd.Timestamp(market_open)]
+    intra_pm = premarket_bars(intra, us_now)
     if intra_pm.empty:
         return None, {"error": "no_premarket_data_found_in_intraday"}
 
@@ -203,7 +221,11 @@ def fetch_and_synthesize_daily(ticker: str) -> tuple[pd.DataFrame | None, dict[s
     pm_vwap = _safe_float((cum_vp / cum_vol).iloc[-1]) if _safe_float(cum_vol.iloc[-1]) > 0 else pm_close
 
     clean_hist = hist[hist.index.date < today_date]
-    prev_close = _safe_float(clean_hist["Close"].iloc[-1]) if not clean_hist.empty else pm_open
+    if clean_hist.empty or clean_hist.index[-1].date() != last_close(us_now):
+        return None, {"error": "missing_previous_session"}
+    prev_close = _safe_float(clean_hist["Close"].iloc[-1])
+    if not math.isfinite(prev_close) or prev_close <= 0:
+        return None, {"error": "invalid_previous_close"}
     prev_high = _safe_float(clean_hist["High"].iloc[-1]) if not clean_hist.empty else pm_high
 
     gap_pct = ((pm_open - prev_close) / prev_close * 100.0) if prev_close > 0 else 0.0
@@ -217,7 +239,7 @@ def fetch_and_synthesize_daily(ticker: str) -> tuple[pd.DataFrame | None, dict[s
     synthetic_row = pd.DataFrame(
         {
             "Open": [pm_open],
-            "High": [max(prev_high, pm_high)],
+            "High": [pm_high],
             "Low": [pm_low],
             "Close": [pm_close],
             "Volume": [pm_volume_yf],
@@ -227,6 +249,7 @@ def fetch_and_synthesize_daily(ticker: str) -> tuple[pd.DataFrame | None, dict[s
     combined_hist = pd.concat([clean_hist, synthetic_row])
 
     metrics = {
+        "pm_asof_et": intra_pm.index[-1].isoformat(),
         "pm_open": pm_open,
         "pm_high": pm_high,
         "pm_low": pm_low,
@@ -1581,17 +1604,44 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def verify_premarket_shards(folder, now):
+    metadata = [json.loads(p.read_text(encoding="utf-8")) for p in folder.rglob("run_meta_shard*.json")]
+    count = int(metadata[0]["shard_count"]) if metadata else 0
+    files = [p.name for p in folder.rglob("scan_rows_*.json")]
+    if (not count or sorted(m["shard_index"] for m in metadata) != list(range(count))
+            or any(m["shard_count"] != count for m in metadata)
+            or sorted(files) != sorted(f"scan_rows_shard{i}.json" for i in range(count))
+            or any(datetime.fromisoformat(m["run_at_kst"]).astimezone(US_EASTERN).date()
+                   != now.astimezone(US_EASTERN).date() for m in metadata)):
+        raise RuntimeError("Incomplete or stale premarket shards. Publication blocked.")
+
+
 def main() -> None:
     args = parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     run_at_kst = datetime.now(KST)
 
+    if not in_window(run_at_kst, "pre_market"):
+        raise RuntimeError("Outside the US premarket session.")
+
     if args.merge_dir:
+        verify_premarket_shards(Path(args.merge_dir), run_at_kst)
         merge_dir = Path(args.merge_dir)
         logger.info("Merging shards from %s", merge_dir)
         rows = merge_shard_scan_rows(merge_dir)
         merge_stats = _merge_run_stats(merge_dir)
+        if (len(rows) + merge_stats["skip_count"] != merge_stats["shard_ticker_count"]
+                or not merge_stats["universe_count"]
+                or merge_stats["shard_ticker_count"] != merge_stats["universe_count"]):
+            raise RuntimeError("Premarket shard counts are inconsistent.")
+        fresh = [row for row in rows if row.get("pm_asof_et") and
+                 0 <= (run_at_kst - datetime.fromisoformat(row["pm_asof_et"])).total_seconds() <= 1200]
+        expired = len(rows) - len(fresh)
+        if expired:
+            merge_stats["skip_count"] += expired
+            merge_stats["skip_reason_counts"]["expired_before_merge"] = expired
+        rows = fresh
         summary_limit = max(0, int(args.summary_limit))
         section_rows = _build_premarket_summary_sections(rows, run_at_kst=run_at_kst)
         prepared_rows = list(section_rows.get("prepared_rows", []))
@@ -1606,6 +1656,15 @@ def main() -> None:
             summary_limit=summary_limit,
         )
 
+        (out_dir / "premarket_detail.txt").write_text(summary_text, encoding="utf-8")
+        for row in prepared_rows:
+            row.update(decision="WATCH", decision_reason="장전 미확정", chg=row["change_pct"],
+                       price=row["pm_close"], market_direction="UP" if row["change_pct"] > 0 else
+                       "DOWN" if row["change_pct"] < 0 else "FLAT")
+        summary_text = short_report(
+            prepared_rows, run_at_kst.astimezone(US_EASTERN).date(), str(args.scan_label),
+            mode="pre_market", total=effective_universe_count,
+        )
         summary_path = out_dir / "premarket_summary.txt"
         summary_path.write_text(summary_text, encoding="utf-8")
         csv_path = out_dir / "premarket_results.csv"

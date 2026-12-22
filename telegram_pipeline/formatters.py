@@ -11,6 +11,7 @@ from .aggressive_next_day_ranker import (
     AGGRESSIVE_NEXT_DAY_SECTION_TITLES,
     select_aggressive_next_day_sections,
 )
+from .decisions import snapshot_cards
 from .contracts import TelegramCandidate, TelegramDigest, TelegramSection
 from .early_reversal_ranker import (
     EARLY_REVERSAL_KEY,
@@ -764,6 +765,8 @@ def build_post_close_digest(
     row_list = [dict(row or {}) for row in (rows or [])]
     row_list = annotate_rows_with_startup9_confirm(row_list, target_date=market_date)
     row_list = annotate_rows_with_scan_taxonomy(row_list, target_date=market_date)
+    decisions = {row["ticker"]: row["decision"] for row in row_list if row.get("decision")}
+    cards = snapshot_cards(row_list) if decisions else []
     section_rows = select_post_close_sections(row_list, target_date=market_date)
 
     sections: list[TelegramSection] = _build_qbs_sections(section_rows, market_date)
@@ -870,6 +873,14 @@ def build_post_close_digest(
         )
     )
 
+    if decisions:
+        for section in sections:
+            if section.key in {"qbs_buy_now", "scan_taxonomy_buy_now", "entry_now"}:
+                section.items = [item for item in section.items if decisions.get(item.ticker) == "BUY_CANDIDATE"]
+                section.item_count = len(section.items)
+                for rank, item in enumerate(section.items, 1):
+                    item.rank = rank
+
     return TelegramDigest(
         version="2.0",
         scan_mode="post_close",
@@ -890,6 +901,7 @@ def build_post_close_digest(
         ],
         sections=sections,
         briefing_refs={
+            "decision_cards": cards,
             "mode": "separate_message",
             "job": "market_briefing_notify",
             "expected_order": ["market_briefing", "main_board"],

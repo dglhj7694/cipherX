@@ -260,11 +260,11 @@ class DailyScanResilienceTests(unittest.TestCase):
 
         self.assertRegex(
             workflow_text,
-            r"merge_and_notify:\s+name:\s+merge-default-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+scan_shard\s+if:\s+\$\{\{\s*always\(\)\s*\}\}",
+            r"merge_and_notify:\s+name:\s+merge-default-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+scan_shard\s+if:\s+\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.market_session\.outputs\.run",
         )
         self.assertRegex(
             workflow_text,
-            r"extended_merge_and_notify:\s+name:\s+merge-russell2000-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+extended_scan_shard\s+if:\s+\$\{\{\s*always\(\)\s*\}\}",
+            r"extended_merge_and_notify:\s+name:\s+merge-russell2000-artifacts[\s\S]*?needs:\s+[\s\S]*?-\s+extended_scan_shard\s+if:\s+\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.market_session\.outputs\.run",
         )
         self.assertIn("combine_and_notify:", workflow_text)
         self.assertIn("--combine-final-dirs", workflow_text)
@@ -292,6 +292,8 @@ class DailyScanResilienceTests(unittest.TestCase):
 
     def test_early_session_workflow_uses_shared_run_stamp(self):
         workflow_text = Path(".github/workflows/early_session_scan.yml").read_text(encoding="utf-8")
+        self.assertIn('- cron: "0 10 * * 1-5"', workflow_text)
+        self.assertIn('timezone: "America/New_York"', workflow_text)
         self.assertGreaterEqual(workflow_text.count('--run-stamp "$RUN_STAMP"'), 2)
         self.assertGreaterEqual(workflow_text.count("RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}"), 2)
 
@@ -299,7 +301,7 @@ class DailyScanResilienceTests(unittest.TestCase):
         workflows = {
             ".github/workflows/pre_market_1800_scan.yml": "0 18 * * 1-5",
             ".github/workflows/pre_market_scan.yml": "0 21 * * 1-5",
-            ".github/workflows/early_session_scan.yml": "0 23 * * 1-5",
+
         }
         for path, cron in workflows.items():
             with self.subTest(path=path):

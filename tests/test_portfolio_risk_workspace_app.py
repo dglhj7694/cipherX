@@ -17,6 +17,11 @@ from tests.test_trade_plan_workspace_app import _render_workspace_app
 from services.trade_plan_service import encode_trade_plan_bundle
 
 
+def _user_state(app):
+    state = app.session_state
+    return state.to_dict() if hasattr(state, "to_dict") else state.filtered_state
+
+
 HOLDING_ID = "32345678-1234-4234-8234-123456789abc"
 SECOND_ENTRY_ID = "22345678-1234-4234-8234-123456789abc"
 TOKEN = hashlib.sha256("계좌 통화".encode("utf-8")).hexdigest()[:10]
@@ -206,7 +211,7 @@ class PortfolioRiskWorkspaceAppTests(unittest.TestCase):
         _input(app, f"{PREFIX}_{TOKEN}_account_size").set_value(77_777.0)
         app.run()
         self.assertTrue(
-            any(str(key).startswith(PREFIX) for key in app.session_state.filtered_state)
+            any(str(key).startswith(PREFIX) for key in _user_state(app))
         )
 
         next(
@@ -224,7 +229,7 @@ class PortfolioRiskWorkspaceAppTests(unittest.TestCase):
 
         self.assertEqual(app.session_state["_trade_plans_v1"], [])
         self.assertFalse(
-            any(str(key).startswith(PREFIX) for key in app.session_state.filtered_state)
+            any(str(key).startswith(PREFIX) for key in _user_state(app))
         )
 
 

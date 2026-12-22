@@ -58,8 +58,10 @@
   - Daily Scan Notify는 기본 유니버스와 Russell2000 확장 유니버스를 각각 shard/merge한 뒤, 마지막 combine 단계에서 중복 티커를 제거한 통합 CSV 1개만 Telegram으로 보냅니다.
   - 통합 CSV는 분석 성공 티커뿐 아니라 데이터 없음/계산 실패 티커도 `scan_status=skipped`, `scan_skip_reason`, `scan_skip_detail` 행으로 남겨 최종 중복 제거 후 전체 유니버스 티커를 추적할 수 있게 합니다.
   - iShares 계열 IWB/EUSA/IWM 유니버스는 현재 iShares/BlackRock product-data API의 전체 holdings 배열을 우선 사용하고, 실패 시에만 Yahoo Finance 상위 보유 fallback으로 내려갑니다.
-  - 장마감 digest는 `[0] 오늘 의사결정 핵심`, `[0-T] 13탭 구조 분류`, `[1] Startup식 9개 강세확인 Top 20`, `[2] 기술적 매수시그널 클러스터`, `[3] 다음 거래일 공격형 매수 후보 8-PART`, `[4] 매매 유형별 후보 보드`, `[5] 참고 랭킹` 흐름으로 구성합니다.
-  - 13탭 구조 분류는 `매수전환`, `상승대기`, `상승지속`, `지금매수`, `눌림목`, `돌파직전`, `돌파확인`, `기관매집`, `재돌파`, `갭앤고`, `초고변동 위성`, `관망`, `제외/위험`을 Top20 독립 섹션으로 보여주며 같은 종목이 여러 탭에 걸리면 중복 표시합니다.
+  - Telegram에는 장마감 요약 1건과 CSV를 보냅니다. 시장 브리핑 핵심본은 별도로 발송하고 상세본은 Actions에 보관합니다.
+  - CSV의 `decision`이 종목별 최종 판단입니다. `market_direction`은 가격 흐름, `jg_key`와 `scan_action_label`은 개별 모형의 중간 결과입니다.
+  - 장마감 상세 digest는 `[0] 오늘 의사결정 핵심`, `[0-T] 13탭 구조 분류`, `[1] Startup식 9개 강세확인 Top 20`, `[2] 기술적 매수시그널 클러스터`, `[3] 다음 거래일 공격형 매수 후보 8-PART`, `[4] 매매 유형별 후보 보드`, `[5] 참고 랭킹` 흐름으로 구성합니다.
+  - 13탭 구조 분류는 `매수전환`, `상승대기`, `상승지속`, `매수 패턴`, `눌림목`, `돌파직전`, `돌파확인`, `거래량 매집 패턴`, `재돌파`, `갭앤고`, `초고변동 위성`, `관망`, `제외/위험`을 Top20 독립 섹션으로 보여주며 같은 종목이 여러 탭에 걸리면 중복 표시합니다.
   - 각 종목에는 `STRONG_BUY_NOW`, `BUY_ON_BREAKOUT`, `BUY_ON_PULLBACK`, `WATCH_EXPLOSION`, `TREND_FOLLOW`, `ACCUMULATION`, `RECLAIM_BUY`, `GAP_AND_GO`, `SPECULATIVE_SATELLITE`, `WAIT`, `AVOID` 중 대표 액션 라벨을 붙입니다.
   - 최종 통합 digest는 `dglhj7694/cipherX` 저장소의 `telegram-digest` 브랜치 `post_close/latest.json`에 publish되며 홈 `Telegram Digest Dashboard`의 오늘 종목판이 이 파일을 기본 source of truth로 읽습니다.
   - Startup식 추정 강세확인은 9개 독립 축 중 6개 이상, 최근 매도전환 없음, 유동성 통과를 기본 Top20 조건으로 사용하며 hard exclusion과 soft risk를 분리해 표시합니다.
@@ -402,7 +404,9 @@ Telegram 관련 값이 없으면 scheduled script의 Telegram 발송은 실패�
 - `early_session_scan.yml`
   - 장초반 scan 흐름을 실행합니다.
 
-나머지 세 워크플로는 한국 시간(`Asia/Seoul`) 기준 월~금 18시, 21시, 23시에 각각 예약합니다. 실제 시작은 GitHub Actions 대기열에 따라 늦어질 수 있습니다.
+프리마켓 두 작업은 한국 시간 18시와 21시, 장 초반 작업은 뉴욕 시간 10시에 예약합니다. 장 초반은 한국 시간으로 미국 서머타임 기간에는 23시, 표준시 기간에는 다음 날 0시입니다. 미국 휴장일에는 예약 분석을 건너뜁니다. GitHub 대기열에 따라 실제 시작은 늦어질 수 있습니다.
+
+[스캐너 판단 기준과 검증 결과](docs/SCANNER_REVIEW.md)에서 매수 검토와 강세의 차이, 누락 처리, 재현 절차와 남은 과제를 확인할 수 있습니다.
 
 ## 테스트
 

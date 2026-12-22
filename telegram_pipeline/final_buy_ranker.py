@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable, Mapping
 
+from .decisions import entry_block
 from .rankers import (
     is_truthy,
     safe_float,
@@ -330,7 +331,7 @@ def _is_chase(row: Mapping[str, Any], membership: set[str]) -> bool:
     return bool(
         chg_pct >= 12.0
         or ("new_52w_high" in membership and chg_pct >= 8.0)
-        or ("five_day_top" in membership and chg_5d >= 20.0)
+        or chg_5d >= 20.0
     )
 
 
@@ -396,6 +397,12 @@ def _score_candidate(ticker: str, row: Mapping[str, Any], membership: set[str], 
         risk_flags=risk_flags,
         hard_exclude=hard_exclude,
     )
+
+    # A model score cannot override a failed risk or independent entry check.
+    if "quality_checked" in row and bucket == BUCKET_BUY_NOW:
+        if entry_block(row, target_date) or risk_flags:
+            bucket = BUCKET_EXCLUDE
+            _unique_append(risk_flags, "entry_blocked")
 
     return FinalBuyCandidate(
         ticker=ticker,
