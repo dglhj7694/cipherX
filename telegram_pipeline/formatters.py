@@ -27,7 +27,7 @@ from .final_buy_ranker import (
     QBS_OUTPUT_LIMIT,
     QBS_OUTPUT_LIMITS,
     QBS_PULLBACK_WAIT_KEY,
-    build_final_buy_sections,
+    build_final_buy_sections, scored_sections,
 )
 from .hull_buy_turn_ranker import (
     HULL_BUY_TURN_KEY,
@@ -669,8 +669,14 @@ def _build_qbs_candidate(section_key: str, candidate: Any) -> TelegramCandidate:
     )
 
 
-def _build_qbs_sections(section_rows: Mapping[str, Iterable[Mapping[str, Any]]], target_date: date) -> list[TelegramSection]:
-    qbs_sections = build_final_buy_sections(section_rows, target_date=target_date)
+def _build_qbs_sections(section_rows: Mapping[str, Iterable[Mapping[str, Any]]], target_date: date, scored=None) -> list[TelegramSection]:
+    qbs_sections = scored_sections(scored) if scored else build_final_buy_sections(section_rows, target_date=target_date)
+    floors = QBS_QUALITY_FLOORS
+    if scored:
+        limit = 80 if scored[0].get("defensive") else 70
+        floors = {QBS_BUY_NOW_KEY: f"강도·타이밍 각 {limit}점 이상, 1.5R 이상, 계획 손실폭 8% 이하",
+                  QBS_CHASE_WATCH_KEY: "강도 70 이상, 단기 과열 또는 이격 주의",
+                  QBS_PULLBACK_WAIT_KEY: "강도 70 이상, 눌림목 대기"}
     sections: list[TelegramSection] = []
     for section_key in QBS_OUTPUT_KEYS:
         candidates = list(qbs_sections.get(section_key) or [])
@@ -681,7 +687,7 @@ def _build_qbs_sections(section_rows: Mapping[str, Iterable[Mapping[str, Any]]],
                 title=QBS_SECTION_TITLES[section_key],
                 items=items,
                 item_count=len(items),
-                quality_floor=QBS_QUALITY_FLOORS[section_key],
+                quality_floor=floors[section_key],
                 ranked=True,
             )
         )
@@ -769,7 +775,8 @@ def build_post_close_digest(
     cards = snapshot_cards(row_list) if decisions else []
     section_rows = select_post_close_sections(row_list, target_date=market_date)
 
-    sections: list[TelegramSection] = _build_qbs_sections(section_rows, market_date)
+    scored = [r for r in row_list if r.get("score_version")]
+    sections: list[TelegramSection] = _build_qbs_sections(section_rows, market_date, scored)
     taxonomy_rows = select_scan_taxonomy_sections(row_list, target_date=market_date)
     for section_key in SCAN_TAXONOMY_SECTION_ORDER:
         row_items = list(taxonomy_rows.get(section_key) or [])

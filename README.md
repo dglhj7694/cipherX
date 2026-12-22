@@ -58,6 +58,7 @@
   - Daily Scan Notify는 기본 유니버스와 Russell2000 확장 유니버스를 각각 shard/merge한 뒤, 마지막 combine 단계에서 중복 티커를 제거한 통합 CSV 1개만 Telegram으로 보냅니다.
   - 통합 CSV는 분석 성공 티커뿐 아니라 데이터 없음/계산 실패 티커도 `scan_status=skipped`, `scan_skip_reason`, `scan_skip_detail` 행으로 남겨 최종 중복 제거 후 전체 유니버스 티커를 추적할 수 있게 합니다.
   - iShares 계열 IWB/EUSA/IWM 유니버스는 현재 iShares/BlackRock product-data API의 전체 holdings 배열을 우선 사용하고, 실패 시에만 Yahoo Finance 상위 보유 fallback으로 내려갑니다.
+  - [장마감 스윙 선별식과 세부 배점](docs/SWING_V2.md)에서 종목 강도·진입 타이밍, 단일 패턴 선택, 종가 반영 손익비 기준을 확인합니다.
   - 장마감 종목판에서 시장 폭과 테마 강약, 종목별 진입 조건·무효화 가격·손익비를 확인합니다. 강세와 매수 검토, 실제 전략 진입 조건을 별도로 표시합니다.
   - 매수 검토 및 조건 확인 종목은 다음 거래일 시가 기준 1·5·20거래일 가상 성과와 SPY 대비 차이를 추적합니다. 대기·시세 누락은 승률 계산에서 제외해 따로 표시합니다. 자세한 내용은 [검증 기준](docs/SCANNER_REVIEW.md)을 참고하세요.
   - Telegram에는 장마감 요약 1건과 CSV를 보냅니다. 시장 브리핑 핵심본은 별도로 발송하고 상세본은 Actions에 보관합니다.

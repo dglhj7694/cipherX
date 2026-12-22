@@ -2486,6 +2486,9 @@ def _render_close_insights(refs):
     plan_tab, theme_tab, result_tab = st.tabs(["진입 조건", "테마 강약", "신호 성과"])
     with plan_tab:
         plans = info["plans"]
+        if info.get("score_version"):
+            st.caption("종목 강도 40% + 진입 타이밍 60%로 정렬합니다. 각각 100점 만점이며 승률을 뜻하지 않습니다. "
+                       "두 점수 모두 70점 이상(하락 확산 시 80점), 종가 반영 손익비 1.5R 이상, 계획 손실폭 8% 이하가 필요합니다.")
         ready = sum(p["plan_state"] == "조건 확인" for p in plans)
         st.caption(f"매수 검토 {len(plans)}개 중 {ready}개가 전략 진입 조건을 충족했습니다. "
                    "종가 기준 가정이며 실적 일정과 다음 시가를 확인하세요. 단위 USD")
@@ -2493,10 +2496,18 @@ def _render_close_insights(refs):
             fields = {"ticker": "종목", "plan_state": "상태", "price": "종가", "plan_entry": "조건가",
                       "plan_stop": "무효화", "plan_target1": "목표 1", "plan_target2": "목표 2",
                       "plan_rr": "손익비(R)", "plan_strategy": "전략", "plan_note": "확인사항"}
+            if info.get("score_version"):
+                fields = {"ticker": "종목", "qbs_score": "종합", "strength_score": "강도", "timing_score": "타이밍",
+                          "setup": "패턴", "rvol": "상대거래량", "close_rr": "종가 반영 R", "risk_pct": "계획 손실폭(%)",
+                          **fields, "score_detail": "점수 내역"}
             ordered = sorted(plans, key=lambda p: (p["plan_state"] != "조건 확인", p["rank"]))
             st.dataframe([{label: p.get(k) for k, label in fields.items()} for p in ordered],
                          hide_index=True, width="stretch")
             st.caption("손익비는 1차 목표까지의 상승폭을 무효화 가격까지의 하락폭으로 나눈 값입니다.")
+        if info.get("watch"):
+            st.markdown("**강도 상위 관찰 종목 · 매수 보류**")
+            st.dataframe([{"종목": r["ticker"], "강도": r["strength_score"], "타이밍": r["timing_score"],
+                           "보류 사유": r["decision_reason"]} for r in info["watch"]], hide_index=True, width="stretch")
     with theme_tab:
         st.caption("5일 수익률 중앙값과 전체 분석 종목 중앙값의 차이로 정렬합니다. "
                    "당일 중앙값이 음수면 하락률, 그 외에는 상승률 순으로 대표 종목을 표시합니다. "
@@ -2515,7 +2526,10 @@ def _render_close_insights(refs):
                    "수정주가 기준이며 거래비용과 손절은 반영하지 않습니다. 연속 신호는 일자별로 집계합니다.")
         records = []
         for h, group in performance.get("summary", {}).items():
-            for label, data in (("전체 후보", group), ("조건 확인", performance["ready"][h])):
+            groups = [("전체 버전", group), ("조건 확인", performance["ready"][h])]
+            for kind in ("by_version", "by_score"):
+                groups.extend(performance.get(kind, {}).get(h, {}).items())
+            for label, data in groups:
                 records.append({"구분": label, "보유": f"{h}일", "완료": data["n"],
                                 "평균(%)": data.get("mean"), "중앙값(%)": data.get("median"),
                                 "SPY 대비(%p)": data.get("excess"), "승률(%)": data.get("win_pct"),

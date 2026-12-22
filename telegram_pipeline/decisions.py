@@ -35,12 +35,18 @@ def market_direction(row):
               and (number(row.get("price")) or 0) >= 5
               and (number(row.get("dollar_volume_20")) or 0) >= 20_000_000
               and (number(row.get("volume_ratio_20")) or 0) >= 1.5)
-    if liquid and chg * five > 0:
+    atr = number(row.get("atr_pct"))
+    prev = number(row.get("session_prev_close"))
+    price = number(row.get("price"))
+    meaningful = not row.get("score_version") or (
+        atr and atr > 0 and prev and price and abs(price - prev) >= 0.5 * atr * price / 100
+    )
+    if liquid and meaningful and chg * five > 0:
         return "STRONG" if chg > 0 else "WEAK"
     return "UP" if chg > 0 else "DOWN" if chg < 0 else "FLAT"
 
 
-def entry_block(row, day):
+def common_entry_block(row, day):
     if row.get("scan_status") == "skipped" or not is_truthy(row.get("quality_checked", True)):
         return "데이터 제외"
     if market_direction(row) == "WEAK":
@@ -63,6 +69,15 @@ def entry_block(row, day):
         return "전략 충돌 또는 위험 신호"
     if row.get("jg_key") not in {"BUY", "STRONG_BUY"}:
         return "기본 매수 조건 미충족"
+    return ""
+
+
+def entry_block(row, day):
+    risk = common_entry_block(row, day)
+    if risk:
+        return risk
+    if row.get("score_version"):
+        return row.get("swing_block", "진입 심사 미완료")
     if not is_truthy(row.get("final_entry_eligible")):
         return "추세·진입·수급 심사 미통과"
     if (number(row.get("volume_ratio_20")) or 0) < 1:
@@ -88,7 +103,7 @@ def annotate_decisions(rows, day, mode="post_close"):
         elif mode != "post_close":
             action, why = "WATCH", "장중 미확정"
         elif not block and row.get("qbs_bucket") == "BUY_NOW":
-            action, why = "BUY_CANDIDATE", "엔진·진입 심사·QBS 일치"
+            action, why = "BUY_CANDIDATE", row.get("setup") or "엔진·진입 심사·QBS 일치"
         elif row.get("qbs_bucket") == "CHASE_WATCH":
             action, why = "WAIT", "추격 주의"
         elif direction == "STRONG" or row.get("jg_key") in {"BUY", "STRONG_BUY", "WATCH_BUY"}:
@@ -116,7 +131,8 @@ def snapshot_cards(rows):
     cards = []
     for name, count, top in close_groups(rows):
         items = [dict(ticker=r["ticker"], change=number(r.get("chg")),
-                      volume=number(r.get("volume_ratio_20")), reason=r.get("decision_reason"),
+                      volume=number(r.get("rvol") if r["decision"] == "BUY_CANDIDATE" and "rvol" in r
+                                    else r.get("volume_ratio_20")), reason=r.get("decision_reason"),
                       decision=r["decision"]) for r in top]
         cards.append(dict(title=name, count=count, items=items))
     return cards
@@ -145,7 +161,11 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
                 stamp = str(r.get("pm_asof_et") or "")[11:16]
                 vol = f"{stamp} ET · 추정 {vol}"
             reason = r.get("decision_reason")
-            if close:
+            if close and r.get("score_version"):
+                reason = (f"{r['setup']} · 강도 {r['strength_score']:.1f} · 타이밍 {r['timing_score']} · "
+                          f"종가 반영 {r['close_rr']:.2f}R")
+                vol = f"상대거래량 {r['rvol']:.2f}배"
+            elif close:
                 labels = {"final": "진입 심사", "buy": "매수 전환", "trend": "추세 지속",
                           "pocket": "포켓 피벗", "52W": "52주 고점", "pullback": "눌림목",
                           "gap": "갭", "5D": "5일 강세"}
@@ -158,8 +178,12 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
         for index, (name, count, top) in enumerate(close_groups(valid)):
             add(name, count, top, close=index == 0)
             if index == 0:
-                lines.append("기본 매수·진입 심사·QBS 통과, 지정 경고 없음. 주문 전 손절·목표 확인")
-        lines.append("종가 $5 이상 · 일평균 $2천만 이상 · 거래량 1.5배 이상 · 1일/5일 방향 일치")
+                if valid[0].get("score_version"):
+                    floor = 80 if valid[0]["defensive"] else 70
+                    lines.append(f"강도·타이밍 각 {floor}점 이상 · 손익비 ≥1.5R · 계획 손실폭 ≤8%")
+                else:
+                    lines.append("기본 매수·진입 심사·QBS 통과, 지정 경고 없음. 주문 전 손절·목표 확인")
+        lines.append("종가 $5 이상 · 일평균 $2천만 이상 · 거래량 1.5배 이상 · 1일/5일 방향 일치" + (" · 하루 변동 ≥0.5 ATR" if valid[0].get("score_version") else ""))
     else:
         lines.append("미확정 시세입니다. 매수 판단은 보류합니다.")
         for name, sign in (("상승 관찰", 1), ("하락 관찰", -1)):
