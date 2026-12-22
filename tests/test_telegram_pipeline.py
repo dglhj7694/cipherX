@@ -2253,7 +2253,7 @@ class HomeDigestLoaderTests(unittest.TestCase):
 
         self.assertEqual([row["section_key"] for row in taxonomy_rows], ["scan_taxonomy_buy_now", "scan_taxonomy_accumulation"])
         self.assertEqual([row["ticker"] for row in taxonomy_rows], ["TSLA", "TSLA"])
-        self.assertEqual(buy_now_rows[0]["section"], "지금매수")
+        self.assertEqual(buy_now_rows[0]["section"], "매수 패턴")
         self.assertEqual(buy_now_rows[0]["entry"], "STRONG_BUY_NOW")
 
     def test_home_digest_dashboard_helpers_preserve_structure_and_render_html(self):

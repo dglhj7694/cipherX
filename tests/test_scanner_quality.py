@@ -1,0 +1,85 @@
+from datetime import date, datetime
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import pandas as pd
+
+from scripts.daily_scan_and_notify import _sufficient_coverage
+from scripts.market_clock import NY, in_window, last_close
+from scripts.realtime_premarket_scan import premarket_bars, verify_premarket_shards
+from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
+from telegram_pipeline.scan_taxonomy import _superseded
+
+DAY = date(2026, 12, 21)
+
+
+class ScannerQualityTest(unittest.TestCase):
+    def test_clock(self):
+        self.assertFalse(in_window(datetime(2026, 12, 25, 10, tzinfo=NY), "early_session"))
+        self.assertEqual(last_close(datetime(2026, 12, 25, 16, tzinfo=NY)), date(2026, 12, 24))
+        self.assertFalse(in_window(datetime(2026, 11, 27, 13, tzinfo=NY), "early_session"))
+        self.assertTrue(in_window(datetime(2026, 11, 27, 13, tzinfo=NY), "post_close"))
+        for month, hour in ((12, 15), (7, 14)):
+            now = datetime.fromisoformat(f"2026-{month:02}-21T{hour}:00:00+00:00")
+            self.assertTrue(in_window(now, "early_session"))
+            self.assertFalse(in_window(now, "pre_market"))
+        self.assertEqual(last_close(datetime(2026, 12, 21, 9, tzinfo=NY)), date(2026, 12, 18))
+
+    def test_premarket_bars(self):
+        now = datetime(2026, 12, 21, 7, 1, tzinfo=NY)
+        index = pd.DatetimeIndex(["2026-12-18 19:55", "2026-12-21 03:55", "2026-12-21 04:00",
+                                  "2026-12-21 07:00", "2026-12-21 07:00", "2026-12-21 07:05"],
+                                 tz=NY).tz_convert("UTC")
+        data = pd.DataFrame({k: range(1, 7) for k in ("Open", "Close", "High", "Low", "Volume")}, index=index)
+        self.assertEqual(premarket_bars(data, now).Close.tolist(), [3, 5])
+        self.assertTrue(premarket_bars(data.iloc[:3], now).empty)
+        self.assertTrue(premarket_bars(data.tz_localize(None), now).empty)
+
+    def test_incomplete_shards(self):
+        now = datetime(2026, 12, 21, 7, tzinfo=NY)
+        with TemporaryDirectory() as td:
+            folder = Path(td)
+            for i in range(2):
+                meta = dict(shard_count=2, shard_index=i, run_at_kst=now.isoformat())
+                (folder / f"run_meta_shard{i}.json").write_text(json.dumps(meta))
+                (folder / f"scan_rows_shard{i}.json").write_text("[]")
+                if i == 0:
+                    with self.assertRaises(RuntimeError):
+                        verify_premarket_shards(folder, now)
+            verify_premarket_shards(folder, now)
+            with self.assertRaises(RuntimeError):
+                verify_premarket_shards(folder, now.replace(day=22))
+
+    def test_coverage_boundary(self):
+        self.assertFalse(_sufficient_coverage(0, 0))
+        self.assertFalse(_sufficient_coverage(79, 100))
+        self.assertTrue(_sufficient_coverage(80, 100))
+
+    def test_bad_quotes(self):
+        row = dict(latest_bar_date=DAY.isoformat(), price=102, chg=2, session_prev_close=100)
+        self.assertFalse(price_error(row, DAY))
+        for override in (dict(price=0), dict(price=float("nan")), dict(chg=0),
+                         dict(session_prev_close=None), dict(latest_bar_date="2026-12-18")):
+            self.assertTrue(price_error(row | override, DAY))
+
+    def test_direction_vs_candidate(self):
+        row = dict(ticker="XYZ", price=102, chg=2, chg_5d=3, volume_ratio_20=2, dollar_volume_20=30e6,
+                   jg_key="BUY", final_entry_eligible=True, qbs_bucket="BUY_NOW", qbs_rank=1)
+        result = annotate_decisions([row], DAY)
+        self.assertEqual(result[0]["decision"], "BUY_CANDIDATE")
+        self.assertIn("XYZ", short_report(result, DAY, "종가"))
+        for override in (dict(scan_taxonomy_primary="avoid"), dict(utbot_sell_last_date=str(DAY)),
+                         dict(strategy_conflict_level="HIGH"), dict(final_entry_eligible=False),
+                         dict(qbs_risk_flags="risk"), dict(jg_key="SELL"), dict(quality_checked=False)):
+            item = annotate_decisions([row | override], DAY)[0]
+            self.assertEqual(item["market_direction"], "STRONG")
+            self.assertNotEqual(item["decision"], "BUY_CANDIDATE")
+        self.assertEqual(annotate_decisions([row], DAY, "early_session")[0]["decision"], "WATCH")
+        self.assertEqual(annotate_decisions([row | dict(chg=-1, chg_5d=-2)], DAY)[0]["decision"], "RISK")
+
+    def test_opposite_turn_dates(self):
+        row = dict(utbot_buy_last_date=str(DAY), utbot_sell_last_date="2026-12-18")
+        self.assertEqual(_superseded(row, DAY), {"UTBot_Sell"})
+        self.assertFalse(_superseded(row | dict(utbot_sell_last_date=str(DAY)), DAY))

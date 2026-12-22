@@ -78,7 +78,7 @@ DEFAULT_SUMMARY_LIMIT = 30
 PREMARKET_CORE_TOP_N = 20
 PREMARKET_SUMMARY_SECTION_TOTAL = 13
 PREMARKET_GAP_MOMENTUM_SECTION_NAME = "갭상승 모멘텀 Top20"
-PREMARKET_INFLOW_SECTION_NAME = "시총대비 집중 자금 유입 Top20"
+PREMARKET_INFLOW_SECTION_NAME = "시총 대비 장전 거래대금 Top20"
 PREMARKET_OPTIMAL_ENTRY_SECTION_NAME = "장전 관찰 후보 Top20"
 PREMARKET_GAP_MOMENTUM_INDEX_TITLE = "갭상승모멘텀"
 PREMARKET_INFLOW_INDEX_TITLE = "집중유입"
@@ -1629,6 +1629,17 @@ def main() -> None:
         logger.info("Merging shards from %s", merge_dir)
         rows = merge_shard_scan_rows(merge_dir)
         merge_stats = _merge_run_stats(merge_dir)
+        if (len(rows) + merge_stats["skip_count"] != merge_stats["shard_ticker_count"]
+                or not merge_stats["universe_count"]
+                or merge_stats["shard_ticker_count"] != merge_stats["universe_count"]):
+            raise RuntimeError("Premarket shard counts are inconsistent.")
+        fresh = [row for row in rows if row.get("pm_asof_et") and
+                 0 <= (run_at_kst - datetime.fromisoformat(row["pm_asof_et"])).total_seconds() <= 1200]
+        expired = len(rows) - len(fresh)
+        if expired:
+            merge_stats["skip_count"] += expired
+            merge_stats["skip_reason_counts"]["expired_before_merge"] = expired
+        rows = fresh
         summary_limit = max(0, int(args.summary_limit))
         section_rows = _build_premarket_summary_sections(rows, run_at_kst=run_at_kst)
         prepared_rows = list(section_rows.get("prepared_rows", []))
@@ -1645,7 +1656,9 @@ def main() -> None:
 
         (out_dir / "premarket_detail.txt").write_text(summary_text, encoding="utf-8")
         for row in prepared_rows:
-            row.update(decision="WATCH", decision_reason="장전 미확정", chg=row["change_pct"])
+            row.update(decision="WATCH", decision_reason="장전 미확정", chg=row["change_pct"],
+                       price=row["pm_close"], market_direction="UP" if row["change_pct"] > 0 else
+                       "DOWN" if row["change_pct"] < 0 else "FLAT")
         summary_text = short_report(
             prepared_rows, run_at_kst.astimezone(US_EASTERN).date(), str(args.scan_label),
             mode="pre_market", total=effective_universe_count,

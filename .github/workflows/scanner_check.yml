@@ -33,6 +33,27 @@ jobs:
       - name: Rebuild and audit combined report
         if: ${{ !cancelled() && hashFiles('tools/replay_scanner.py') != '' }}
         run: python -m tools.replay_scanner /tmp/replay /tmp/verified
+      - name: Check a small live premarket sample without publishing
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          from scripts.realtime_premarket_scan import *
+          now = datetime.now(US_EASTERN)
+          if in_window(now, "pre_market"):
+              symbols = ["SPY","NVDA","MU","AMD","PLTR"]
+              result = scan_universe(symbols, 3, DEFAULT_BIAS_MODE, 20000, 0, now.astimezone(KST))
+              print("SAMPLE_FILTER", [(row["ticker"], row["pm_asof_et"]) for row in result.rows], result.skips)
+              tv = fetch_tv_pm_volumes(symbols)
+              for symbol in symbols:
+                  frame, metrics = fetch_and_synthesize_daily(symbol)
+                  if frame is None:
+                      print("SAMPLE", symbol, metrics)
+                      continue
+                  stamp = datetime.fromisoformat(metrics["pm_asof_et"])
+                  assert stamp.date() == now.date() and stamp.hour >= 4
+                  assert frame.iloc[-1].High == metrics["pm_high"]
+                  print("SAMPLE", symbol, stamp, metrics["pm_close"], metrics["change_pct"], metrics["pm_volume_yf"], tv.get(symbol))
+          PY
       - name: Save verification evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

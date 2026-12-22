@@ -25,7 +25,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.market_clock import in_window, last_close
-from telegram_pipeline.decisions import annotate_decisions, number, price_error, short_report
+from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
 from engine import detect_all_signals
 from indicators import compute_indicators
@@ -1225,6 +1225,10 @@ def _compute_signal_frame(ticker: str, *, bias_mode: str, history_period: str = 
         return None
     indicator_frame = compute_indicators(history)
     return detect_all_signals(indicator_frame, bias_mode=resolve_bias_mode(bias_mode))
+
+
+def _sufficient_coverage(valid: int, total: int) -> bool:
+    return total > 0 and valid >= total * 0.8
 
 
 def _checked_rows(rows, target_date):
@@ -3363,7 +3367,7 @@ def parse_args() -> argparse.Namespace:
         "--scan-mode",
         default="post_close",
         choices=["post_close", "pre_market", "early_session"],
-        help="post_close(05시 장마감), pre_market(21시 프리마켓), early_session(23시 장초반)",
+        help="post_close(뉴욕 장마감), pre_market(장전), early_session(뉴욕 10시)",
     )
     parser.add_argument(
         "--prev-scan-dir",
@@ -3718,7 +3722,7 @@ def _load_post_close_final_artifact(final_dir: Path, *, run_stamp: str = "") -> 
         "merge_ready": merge_ready,
         "merge_block_reason": merge_block_reason,
         "universe_count": int(_safe_float(merged_payload.get("universe_count", meta_payload.get("universe_count", 0)))),
-        "skip_count": int(_safe_float(merged_payload.get("skip_count_sum", meta_payload.get("skip_count", 0)))),
+        "skip_count": int(_safe_float(meta_payload.get("skip_count", merged_payload.get("skip_count_sum", 0)))),
         "run_stamp": str(meta_payload.get("run_stamp") or _extract_run_stamp(meta_path.name) or "").strip(),
     }
 
@@ -3830,7 +3834,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     rows_path = write_scan_rows_json(csv_rows, out_dir=out_dir, run_label=run_label)
     publish_enabled = bool(not args.dry_run and not getattr(args, "skip_digest_publish", False))
     skip_count_sum = csv_row_count - analyzed_count
-    if not analyzed_count or analyzed_count < csv_row_count * 0.8:
+    if not _sufficient_coverage(analyzed_count, csv_row_count):
         raise RuntimeError(f"Insufficient valid close data: {analyzed_count}/{csv_row_count}. Publication blocked.")
     digest_metadata = {
         "source_skip_count_sum": source_skip_count,
@@ -4081,6 +4085,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             "missing_shard_indices": missing_shard_indices,
             "result_count": analyzed_count,
             "csv_row_count": csv_row_count,
+            "skip_count": csv_row_count - analyzed_count,
             "detected_turn_count": len(detected_turn_rows),
             "trend_turn_count": len(turn_rows),
             "pullback_reentry_count": len(pullback_rows),
@@ -4172,7 +4177,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
                 run_at_kst=run_at_kst,
                 universe_count=len(tickers),
                 result_count=analyzed_count,
-                skip_count=len(scan_result.skips),
+                skip_count=csv_row_count - analyzed_count,
                 scan_label=scan_label,
                 detected_turn_count=len(detected_turn_rows),
                 summary_limit=int(args.summary_limit),
@@ -4202,7 +4207,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
                 scan_label=scan_label,
                 universe_count=len(tickers),
                 result_count=analyzed_count,
-                skip_count=len(scan_result.skips),
+                skip_count=csv_row_count - analyzed_count,
                 publish_enabled=bool(
                     universe_profile == "default"
                     and not args.dry_run
@@ -4229,6 +4234,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             "skip_reasons": scan_result.skips,
             "result_count": analyzed_count,
             "csv_row_count": csv_row_count,
+            "skip_count": csv_row_count - analyzed_count,
             "detected_turn_count": len(detected_turn_rows),
             "trend_turn_count": len(turn_rows),
             "pullback_reentry_count": len(pullback_rows),
@@ -4508,6 +4514,9 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
 
         merge_ready = bool(merged_payload.get("merge_ready", False))
         merge_block_reason = str(merged_payload.get("merge_block_reason") or "").strip()
+        if merge_ready and not _sufficient_coverage(analyzed_count, csv_row_count):
+            merge_ready = False
+            merge_block_reason = "insufficient_session_coverage"
         missing_shard_indices = [int(_safe_float(v)) for v in (merged_payload.get("missing_shard_indices") or [])]
         meta_payload = {
             "run_at_kst": run_at_kst.isoformat(),
@@ -4526,6 +4535,7 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
             "missing_shard_indices": missing_shard_indices,
             "result_count": analyzed_count,
             "csv_row_count": csv_row_count,
+            "skip_count": csv_row_count - analyzed_count,
             "detected_turn_count": len(detected_turn_rows),
             "trend_turn_count": len(turn_rows),
             "pullback_detected_raw_count": pullback_detected_raw_count,
@@ -4623,7 +4633,7 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
             run_at_kst=run_at_kst,
             universe_count=len(tickers),
             result_count=analyzed_count,
-            skip_count=len(scan_result.skips),
+            skip_count=csv_row_count - analyzed_count,
             scan_label=scan_label,
             detected_turn_count=len(detected_turn_rows),
             summary_limit=int(args.summary_limit),
@@ -4664,6 +4674,7 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
                 "skip_reasons": scan_result.skips,
                 "result_count": analyzed_count,
                 "csv_row_count": csv_row_count,
+                "skip_count": csv_row_count - analyzed_count,
                 "detected_turn_count": len(detected_turn_rows),
                 "trend_turn_count": len(turn_rows),
                 "pullback_detected_raw_count": pullback_detected_raw_count,

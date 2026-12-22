@@ -1,5 +1,6 @@
 """Offline acceptance check using two unmodified post-close final artifacts."""
 import argparse
+import csv
 from collections import Counter
 from datetime import datetime
 import json
@@ -43,6 +44,14 @@ def replay(root, out):
     print("VERIFIED", evidence)
     print(summary)
     (out / "verification.json").write_text(evidence, encoding="utf-8")
+    with (out / f"scanner_full_{stamp}_combined_merged.csv").open(encoding="utf-8-sig", newline="") as handle:
+        exported = csv.reader(handle)
+        header = next(exported)
+        assert all(f"({key})" in title for key, title in zip(
+            ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date"], header
+        )), header[:5]
+        by_symbol = {r["ticker"]: r["decision"] for r in rows}
+        assert {r[0]: r[1] for r in exported} == by_symbol
     assert len(rows) == len(set(r["ticker"] for r in rows)) == digest["universe_count"]
     assert len(valid) == digest["result_count"] == len(rows) - digest["skip_count"]
     assert all(not price_error(r, day) for r in valid)

@@ -41,10 +41,19 @@ def market_direction(row):
 
 
 def entry_block(row, day):
-    if row.get("scan_status") == "skipped":
+    if row.get("scan_status") == "skipped" or not is_truthy(row.get("quality_checked", True)):
         return "데이터 제외"
+    if market_direction(row) == "WEAK":
+        return "거래량 동반 약세"
     if same_session_sell_turn(row, day):
         return "당일 매도 전환"
+    warnings = str(row.get("scan_taxonomy_risk_flags") or "").split("+")
+    for signal, label in (("gap_failure", "갭 상승 실패"), ("thin_trade", "유동성 부족"),
+                          ("multi_sell", "복수 매도 신호"), ("overheat_extension", "이격 과열"),
+                          ("volume_climax", "급등·거래량 과열"), ("recent_sell_pressure", "최근 매도 신호"),
+                          ("bearish_signal", "약세 신호"), ("high_conflict", "전략 충돌")):
+        if signal in warnings:
+            return label
     if row.get("scan_taxonomy_primary") == "avoid":
         return "위험 분류"
     if is_truthy(row.get("thin_trade_risk")) or is_truthy(row.get("bearish_gap_failure")):
@@ -66,6 +75,8 @@ def annotate_decisions(rows, day, mode="post_close"):
     for source in rows:
         row = dict(source)
         direction = market_direction(row)
+        if mode != "post_close":
+            direction = {"STRONG": "UP", "WEAK": "DOWN"}.get(direction, direction)
         block = entry_block(row, day)
         if direction == "NO_DATA":
             action, why = "NO_DATA", row.get("scan_skip_reason", "데이터 제외")
@@ -96,8 +107,11 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
     down = sum((number(r.get("chg")) or 0) < 0 for r in valid)
     lines = [f"[{title}] {day} 미국 동부", f"대상 {size:,} · 분석 {len(valid):,} · 제외 {size-len(valid):,}",
              f"상승 {up:,} · 하락 {down:,} · 보합 {len(valid)-up-down:,}"]
+    if mode == "pre_market":
+        lines[1] = f"대상 {size:,} · 조건 통과 {len(valid):,} · 미통과/미수집 {size-len(valid):,}"
+        lines[2] = "조건 통과 종목 중 " + lines[2]
     if not valid:
-        return "\n".join(lines + ["유효한 시세가 없어 판단을 보류합니다."])
+        return "\n".join(lines + ["분석 가능한 종목이 없어 판단을 보류합니다."])
     def add(name, pool, key, close=False):
         lines.extend(["", f"{name}  {len(pool):,}개 중 최대 5개" if pool else f"{name}  해당 없음"])
         for r in sorted(pool, key=lambda r: (key(r), r["ticker"]))[:5]:
@@ -105,7 +119,17 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
             vol = f"{volume:.2f}배" if volume is not None else "미확인"
             if mode == "pre_market":
                 vol = f"장전 거래대금 ${(number(r.get('effective_dollar_volume')) or 0):,.0f}"
-            reason = r.get("qbs_tags") if close else r.get("decision_reason")
+                stamp = str(r.get("pm_asof_et") or "")[11:16]
+                vol = f"{stamp} ET · 추정 {vol}"
+            reason = r.get("decision_reason")
+            if close:
+                labels = {"final": "진입 심사", "buy": "매수 전환", "trend": "추세 지속",
+                          "pocket": "포켓 피벗", "52W": "52주 고점", "pullback": "눌림목",
+                          "gap": "갭", "5D": "5일 강세"}
+                tags = str(r.get("qbs_tags") or "").split("+")
+                reason = "·".join(labels.get(tag, tag) for tag in tags if tag) or reason
+            elif mode == "post_close" and number(r.get("chg_5d")) is not None:
+                reason = f"5일 {float(r['chg_5d']):+.2f}% · {reason or '관찰'}"
             lines.append(f"• {r['ticker']} {float(r['chg']):+.2f}% · {vol} · {reason or '관찰'}")
     if mode == "post_close":
         add("매수 검토", [r for r in valid if r.get("decision") == "BUY_CANDIDATE"],
@@ -114,8 +138,8 @@ def short_report(rows, day, title, *, mode="post_close", total=None):
     else:
         lines.append("미확정 시세입니다. 매수 판단은 보류합니다.")
     if mode == "post_close":
-        add("거래량 동반 강세", [r for r in valid if r["market_direction"] == "STRONG"], lambda r: -r["chg"])
-        add("거래량 동반 약세", [r for r in valid if r["market_direction"] == "WEAK"], lambda r: r["chg"])
+        add("거래량 동반 강세", [r for r in valid if r.get("market_direction") == "STRONG"], lambda r: -r["chg"])
+        add("거래량 동반 약세", [r for r in valid if r.get("market_direction") == "WEAK"], lambda r: r["chg"])
         lines.append("종가 $5 이상 · 일평균 $2천만 이상 · 거래량 1.5배 이상 · 1일/5일 방향 일치")
     else:
         add("상승 관찰", [r for r in valid if r["chg"] > 0], lambda r: -r["chg"])
