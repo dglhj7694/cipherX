@@ -1,10 +1,8 @@
 name: Early Session Scan (23:00 KST)
 
 on:
-  schedule:
-    - cron: "0 23 * * 1-5"
-      timezone: "Asia/Seoul"
-  workflow_dispatch:
+  push:
+    branches: ["audit/scanners-20261222-a2602ac"]
 
 concurrency:
   group: early-session-scan
@@ -39,6 +37,7 @@ jobs:
       - name: Run early session scan (period=1y)
         run: |
           python -m scripts.daily_scan_and_notify \
+            --skip-digest-publish \
             --scan-mode early_session \
             --out-dir artifacts/early_session/shard_${{ matrix.shard_index }} \
             --skip-telegram \
@@ -61,8 +60,6 @@ jobs:
     needs: early_session_shard
     if: ${{ always() }}
     env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       PYTHONPATH: ${{ github.workspace }}
       RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -89,6 +86,8 @@ jobs:
       - name: Merge and notify
         run: |
           python -m scripts.daily_scan_and_notify \
+            --skip-telegram \
+            --skip-digest-publish \
             --scan-mode early_session \
             --out-dir artifacts/early_session/final \
             --merge-dir artifacts/early_session/merge_inputs \
