@@ -1,0 +1,57 @@
+name: Premarket historical reconstruction (Dec 22 ET)
+on:
+  push:
+    branches: [ops/premarket-20261222]
+permissions:
+  contents: read
+jobs:
+  quotes:
+    if: github.run_attempt == 1 && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0,1,2,3,4,5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m scripts.pm_recap_once ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reconstructed-${{ matrix.part }}
+          path: part*.json
+          if-no-files-found: error
+  summary:
+    needs: quotes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reconstructed-*
+          merge-multiple: true
+          path: inputs
+      - name: Deliver historical summary
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m scripts.pm_recap_once
+      - uses: actions/upload-artifact@v4
+        with:
+          name: premarket-recap
+          path: premarket*.csv
