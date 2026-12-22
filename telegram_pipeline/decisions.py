@@ -1,0 +1,124 @@
+"""One public decision per symbol. Direction and model diagnostics are separate."""
+from math import isfinite
+
+from .rankers import is_truthy, same_session_sell_turn
+
+
+def number(value):
+    try:
+        val = float(value)
+        return val if isfinite(val) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def price_error(row, day):
+    if str(row.get("latest_bar_date", "")) != day.isoformat():
+        return "wrong_session"
+    price = number(row.get("price"))
+    prev = number(row.get("session_prev_close"))
+    change = number(row.get("chg"))
+    if not price or price <= 0 or not prev or prev <= 0:
+        return "invalid_price"
+    if change is None or abs((price / prev - 1) * 100 - change) > 0.02:
+        return "invalid_change"
+    return ""
+
+
+def market_direction(row):
+    """A liquid, volume-confirmed move. This is not an entry signal."""
+    if row.get("scan_status") == "skipped":
+        return "NO_DATA"
+    chg = number(row.get("chg")) or 0
+    five = number(row.get("chg_5d")) or 0
+    liquid = (not is_truthy(row.get("thin_trade_risk"))
+              and (number(row.get("price")) or 0) >= 5
+              and (number(row.get("dollar_volume_20")) or 0) >= 20_000_000
+              and (number(row.get("volume_ratio_20")) or 0) >= 1.5)
+    if liquid and chg * five > 0:
+        return "STRONG" if chg > 0 else "WEAK"
+    return "UP" if chg > 0 else "DOWN" if chg < 0 else "FLAT"
+
+
+def entry_block(row, day):
+    if row.get("scan_status") == "skipped":
+        return "데이터 제외"
+    if same_session_sell_turn(row, day):
+        return "당일 매도 전환"
+    if row.get("scan_taxonomy_primary") == "avoid":
+        return "위험 분류"
+    if is_truthy(row.get("thin_trade_risk")) or is_truthy(row.get("bearish_gap_failure")):
+        return "유동성 또는 갭 하락 위험"
+    if (row.get("strategy_conflict_level") == "HIGH"
+            or row.get("scan_taxonomy_risk_flags") or row.get("qbs_risk_flags")):
+        return "전략 충돌 또는 위험 신호"
+    if row.get("jg_key") not in {"BUY", "STRONG_BUY"}:
+        return "기본 매수 조건 미충족"
+    if not is_truthy(row.get("final_entry_eligible")):
+        return "추세·진입·수급 심사 미통과"
+    if (number(row.get("volume_ratio_20")) or 0) < 1:
+        return "평균 거래량 미달"
+    return ""
+
+
+def annotate_decisions(rows, day, mode="post_close"):
+    result = []
+    for source in rows:
+        row = dict(source)
+        direction = market_direction(row)
+        block = entry_block(row, day)
+        if direction == "NO_DATA":
+            action, why = "NO_DATA", row.get("scan_skip_reason", "데이터 제외")
+        elif direction == "WEAK" or row.get("jg_key") in {"SELL", "STRONG_SELL", "WATCH_SELL"}:
+            action, why = "RISK", "거래량 동반 약세" if direction == "WEAK" else "매도 신호"
+        elif (row.get("scan_taxonomy_primary") == "avoid" or same_session_sell_turn(row, day)
+              or is_truthy(row.get("thin_trade_risk")) or is_truthy(row.get("bearish_gap_failure"))):
+            action, why = "RISK", block
+        elif mode != "post_close":
+            action, why = "WATCH", "장중 미확정"
+        elif not block and row.get("qbs_bucket") == "BUY_NOW":
+            action, why = "BUY_CANDIDATE", "엔진·진입 심사·QBS 일치"
+        elif row.get("qbs_bucket") == "CHASE_WATCH":
+            action, why = "WAIT", "추격 주의"
+        elif direction == "STRONG" or row.get("jg_key") in {"BUY", "STRONG_BUY", "WATCH_BUY"}:
+            action, why = "WATCH", block or "QBS 확인 대기"
+        else:
+            action, why = "WAIT", block or "조건 미충족"
+        row.update(market_direction=direction, decision=action, decision_reason=why)
+        result.append(row)
+    return result
+
+
+def short_report(rows, day, title, *, mode="post_close", total=None):
+    valid = [r for r in rows if r.get("scan_status") != "skipped"]
+    size = len(rows) if total is None else total
+    up = sum((number(r.get("chg")) or 0) > 0 for r in valid)
+    down = sum((number(r.get("chg")) or 0) < 0 for r in valid)
+    lines = [f"[{title}] {day} 미국 동부", f"대상 {size:,} · 분석 {len(valid):,} · 제외 {size-len(valid):,}",
+             f"상승 {up:,} · 하락 {down:,} · 보합 {len(valid)-up-down:,}"]
+    if not valid:
+        return "\n".join(lines + ["유효한 시세가 없어 판단을 보류합니다."])
+    def add(name, pool, key, close=False):
+        lines.extend(["", f"{name}  {len(pool):,}개 중 최대 5개" if pool else f"{name}  해당 없음"])
+        for r in sorted(pool, key=lambda r: (key(r), r["ticker"]))[:5]:
+            volume = number(r.get("volume_ratio_20"))
+            vol = f"{volume:.2f}배" if volume is not None else "미확인"
+            if mode == "pre_market":
+                vol = f"장전 거래대금 ${(number(r.get('effective_dollar_volume')) or 0):,.0f}"
+            reason = r.get("qbs_tags") if close else r.get("decision_reason")
+            lines.append(f"• {r['ticker']} {float(r['chg']):+.2f}% · {vol} · {reason or '관찰'}")
+    if mode == "post_close":
+        add("매수 검토", [r for r in valid if r.get("decision") == "BUY_CANDIDATE"],
+            lambda r: int(r["qbs_rank"]), True)
+        lines.append("기본 매수·진입 심사·QBS 통과, 위험 경고 없음. 주문 전 손절·목표 확인")
+    else:
+        lines.append("미확정 시세입니다. 매수 판단은 보류합니다.")
+    if mode == "post_close":
+        add("거래량 동반 강세", [r for r in valid if r["market_direction"] == "STRONG"], lambda r: -r["chg"])
+        add("거래량 동반 약세", [r for r in valid if r["market_direction"] == "WEAK"], lambda r: r["chg"])
+        lines.append("종가 $5 이상 · 일평균 $2천만 이상 · 거래량 1.5배 이상 · 1일/5일 방향 일치")
+    else:
+        add("상승 관찰", [r for r in valid if r["chg"] > 0], lambda r: -r["chg"])
+        add("하락 관찰", [r for r in valid if r["chg"] < 0], lambda r: r["chg"])
+    lines.append("전체 종목과 판단 근거는 CSV 참고")
+    return "\n".join(lines)

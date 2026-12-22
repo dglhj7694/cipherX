@@ -13,3 +13,6 @@ pandas
 numpy
 scipy
 requests
+
+pandas-market-calendars>=5,<6
+tzdata

@@ -764,6 +764,7 @@ def build_post_close_digest(
     row_list = [dict(row or {}) for row in (rows or [])]
     row_list = annotate_rows_with_startup9_confirm(row_list, target_date=market_date)
     row_list = annotate_rows_with_scan_taxonomy(row_list, target_date=market_date)
+    decisions = {row["ticker"]: row["decision"] for row in row_list if row.get("decision")}
     section_rows = select_post_close_sections(row_list, target_date=market_date)
 
     sections: list[TelegramSection] = _build_qbs_sections(section_rows, market_date)
@@ -869,6 +870,14 @@ def build_post_close_digest(
             ranked=True,
         )
     )
+
+    if decisions:
+        for section in sections:
+            if section.key in {"qbs_buy_now", "scan_taxonomy_buy_now", "entry_now"}:
+                section.items = [item for item in section.items if decisions.get(item.ticker) == "BUY_CANDIDATE"]
+                section.item_count = len(section.items)
+                for rank, item in enumerate(section.items, 1):
+                    item.rank = rank
 
     return TelegramDigest(
         version="2.0",

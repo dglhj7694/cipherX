@@ -215,7 +215,7 @@ def _build_macro_interpretation_lines(macro: Mapping[str, Any]) -> list[str]:
     if wti_change is not None:
         lines.append(f"- 해석: WTI {_fmt_signed(wti_change, 2)}% -> {'인플레 민감도 완화' if wti_change < 0 else '인플레 민감도 상승'}")
     if gold_change is not None and btc_change is not None:
-        lines.append(f"- 해석: Gold {_fmt_signed(gold_change, 2)}% / BTC {_fmt_signed(btc_change, 2)}%로 위험선호 강도 점검")
+        lines.append(f"- 해석: 금 ETF(GLD) {_fmt_signed(gold_change, 2)}% / BTC {_fmt_signed(btc_change, 2)}%로 위험선호 강도 점검")
     return lines
 
 
@@ -319,7 +319,7 @@ def _build_report_core_briefing_text(
         _format_snapshot_line("10Y", dict(macro.get("10Y") or {})),
         _format_snapshot_line("DXY", dict(macro.get("DXY") or {})),
         _format_snapshot_line("USD/KRW", dict(macro.get("USD/KRW") or {})),
-        _format_snapshot_line("Gold", dict(macro.get("Gold") or {})),
+        _format_snapshot_line("금 ETF(GLD)", dict(macro.get("Gold") or {})),
         _format_snapshot_line("WTI", dict(macro.get("WTI") or {})),
         _format_snapshot_line("BTC", dict(macro.get("BTC") or {})),
     ]
@@ -736,6 +736,7 @@ def main() -> int:
     if not token or not chat_id:
         raise RuntimeError("TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID must be set")
 
+    messages = messages[:1]  # Keep the full second report in the artifact.
     print(f"[BRIEFING] Sending Telegram briefing messages: {len(messages)}")
     for idx, text in enumerate(messages, start=1):
         send_telegram_message(token, chat_id, text, chunk_size=int(args.chunk_size))

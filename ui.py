@@ -1480,7 +1480,7 @@ def _mover_reason(snapshot, direction=None):
     if volume_ratio is not None and volume_ratio >= 1.4 and change_pct <= -2.0:
         return "거래량동반하락"
     if five_day_change is not None and five_day_change > 0 and change_pct < 0:
-        return "차익실현"
+        return "5일 상승 후 조정"
     if month_change is not None and month_change <= -6:
         return "약세확인"
     if change_pct <= -3:
@@ -3153,10 +3153,17 @@ def build_us_market_daily_payload():
     sector_sorted = sorted(sector_rows, key=lambda row: row.get("change_pct") if row.get("change_pct") is not None else -999, reverse=True)
     sector_snapshot_lookup = {row["symbol"]: row["snapshot"] for row in sector_rows}
 
+    market_dt = None
+    for candidate in [benchmark_snapshots.get("SPY", {}).get("date"), benchmark_snapshots.get("QQQ", {}).get("date")]:
+        if candidate is not None:
+            market_dt = candidate
+            break
     movers = []
     for symbol in mover_universe:
         snapshot = _build_snapshot(_extract_symbol_frame(mover_history, symbol))
-        if not snapshot or snapshot.get("change_pct") is None:
+        if (not snapshot or snapshot.get("change_pct") is None or market_dt is None
+                or snapshot.get("date") != market_dt or (snapshot.get("price") or 0) <= 0
+                or (snapshot.get("prev_close") or 0) <= 0):
             continue
         movers.append({"symbol": symbol, "snapshot": snapshot, "change_pct": snapshot.get("change_pct")})
     movers_sorted = sorted(movers, key=lambda row: row["change_pct"], reverse=True)
@@ -3172,11 +3179,6 @@ def build_us_market_daily_payload():
     snapshot_lookup.update(sector_snapshot_lookup)
     snapshot_lookup.update({row["symbol"]: row["snapshot"] for row in movers})
 
-    market_dt = None
-    for candidate in [benchmark_snapshots.get("SPY", {}).get("date"), benchmark_snapshots.get("QQQ", {}).get("date")]:
-        if candidate is not None:
-            market_dt = candidate
-            break
     market_date_key = market_dt.strftime("%Y-%m-%d") if market_dt is not None else datetime.utcnow().strftime("%Y-%m-%d")
     news_universe = _build_market_news_universe(gainers, losers)
     market_news_bundle = _collect_market_news(news_universe, snapshot_lookup, gainers, losers)

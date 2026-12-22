@@ -24,6 +24,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.market_clock import in_window, last_close
+from telegram_pipeline.decisions import annotate_decisions, number, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
 from engine import detect_all_signals
 from indicators import compute_indicators
@@ -206,7 +208,7 @@ POST_CLOSE_SECTION_TITLES = {
     "chase_filter": "추세추종 필터",
     "buy_turn_filter": "매수전환 필터",
     "gap_setup": "에너지 압축 → 돌파 임박",
-    "pocket_pivot": "기관 매집 포착",
+    "pocket_pivot": "포켓 피벗 후보",
     "five_day_top": "5일 변동률 상위종목",
 }
 POST_CLOSE_INDEX_TITLES = {
@@ -218,7 +220,7 @@ POST_CLOSE_INDEX_TITLES = {
     "chase_filter": "추세추종 필터",
     "buy_turn_filter": "매수전환 필터",
     "gap_setup": "에너지 압축 → 돌파 임박",
-    "pocket_pivot": "기관 매집 포착",
+    "pocket_pivot": "포켓 피벗 후보",
     "five_day_top": "5일 변동률 상위종목",
 }
 FINAL_TOP_LIMIT = 20
@@ -284,6 +286,12 @@ POST_CLOSE_COMBINED_SOURCE_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"group": "combined", "key": "source_universe_hit_count", "label": "UniverseHitCount", "type": "number", "description": "Number of source universe profiles containing this ticker", "rule": "unique profile count", "example": "2"},
 )
 SCAN_STATUS_FIELD_SPECS: tuple[dict[str, str], ...] = (
+    {"key": "decision", "label": "최종판단"},
+    {"key": "decision_reason", "label": "판단사유"},
+    {"key": "market_direction", "label": "가격방향"},
+    {"key": "latest_bar_date", "label": "가격기준일"},
+    {"key": "session_prev_close", "label": "전일종가"},
+    {"key": "final_entry_eligible", "label": "진입심사통과"},
     {"group": "scan", "key": "scan_status", "label": "ScanStatus", "type": "text", "description": "Ticker scan outcome", "rule": "ok or skipped", "example": "ok"},
     {"group": "scan", "key": "scan_skip_reason", "label": "ScanSkipReason", "type": "text", "description": "Reason a ticker was kept as a skipped CSV row", "rule": "empty when scan_status=ok", "example": "missing_frame"},
     {"group": "scan", "key": "scan_skip_detail", "label": "ScanSkipDetail", "type": "text", "description": "Short detail for skipped ticker rows", "rule": "truncated diagnostic text", "example": "no frame returned"},
@@ -297,9 +305,9 @@ EARLY_SESSION_INDEX_TITLES = {
     "legacy_hull_bear": "HULL매도",
     "legacy_52w_high": "52W 신고가",
     "gap_momentum": "갭상승 모멘텀",
-    "inflow_top": "시총대비 집중 자금 유입",
+    "inflow_top": "시총 대비 거래대금 회전율",
     "gap_setup": "에너지 압축 → 돌파 임박",
-    "pocket_pivot": "기관 매집 포착",
+    "pocket_pivot": "포켓 피벗 후보",
     "five_day_top": "5일 변동률 상위종목",
     "optimal_entry": "최적진입",
 }
@@ -309,11 +317,11 @@ EARLY_SESSION_SECTION_TITLES = {
     "legacy_hull_bear": "당일 HULL 매도",
     "legacy_52w_high": "52주 신고가 갱신",
     "gap_momentum": "갭상승 모멘텀",
-    "inflow_top": "시총대비 집중 자금 유입",
+    "inflow_top": "시총 대비 거래대금 회전율",
     "gap_setup": "에너지 압축 → 돌파 임박",
-    "pocket_pivot": "기관 매집 포착",
+    "pocket_pivot": "포켓 피벗 후보",
     "five_day_top": "5일 변동률 상위종목",
-    "optimal_entry": "임시 최적진입 Top20",
+    "optimal_entry": "진입 조건 관찰 Top20",
 }
 EARLY_SESSION_EXTRA_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"group": "session", "key": "session_open", "label": "SessionOpen", "type": "number", "description": "Current session open", "rule": "latest open", "example": "102.35"},
@@ -1219,6 +1227,31 @@ def _compute_signal_frame(ticker: str, *, bias_mode: str, history_period: str = 
     return detect_all_signals(indicator_frame, bias_mode=resolve_bias_mode(bias_mode))
 
 
+def _checked_rows(rows, target_date):
+    checked = []
+    for item in rows:
+        row = dict(item)
+        if not _is_skipped_scan_row(row):
+            reason = price_error(row, target_date)
+            if reason:
+                rejected = _build_skipped_scan_row(
+                    row["ticker"], reason=reason,
+                    detail=f"expected={target_date} bar={row.get('latest_bar_date')} price={row.get('price')}",
+                )
+                for key in ("latest_bar_date", "source_universe_profiles", "source_universe_hit_count"):
+                    if key in row:
+                        rejected[key] = row[key]
+                row = rejected
+            else:
+                row["scan_status"] = "ok"
+        row["quality_checked"] = not _is_skipped_scan_row(row)
+        # A prior profile's verdict is not an input to a fresh combined ranking.
+        for key in ("decision", "decision_reason", "qbs_risk_flags", "qbs_bucket"):
+            row.pop(key, None)
+        checked.append(row)
+    return checked
+
+
 def _build_skipped_scan_row(
     ticker: Any,
     *,
@@ -1359,6 +1392,9 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
         current_close = _safe_float(latest.get("Close", 0))
         close_5d_ago = _safe_float(dc_.iloc[-6].get("Close", 0)) if len(dc_) >= 6 else 0.0
 
+        if not all(math.isfinite(v) and v > 0 for v in (current_close, prev_close)):
+            return {"ok": False, "ticker": ticker, "skip_reason": "invalid_price",
+                    "detail": f"close={current_close} prev={prev_close}"}
         strategy_payload = build_strategy_payload(dc_)
         strategy_summary = strategy_payload.get("summary", {})
         strategy_results = list(strategy_payload.get("visible_results") or [])
@@ -1740,6 +1776,8 @@ def write_scan_csv(
     output_path = out_dir / f"scanner_full_{run_label}.csv"
     if extra_field_specs:
         field_specs = _unique_field_specs([*scanner_csv_field_specs(), *[dict(spec) for spec in extra_field_specs]])
+        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date"]
+        field_specs.sort(key=lambda spec: priority.index(spec["key"]) if spec["key"] in priority else len(priority))
         payload = scanner_rows_to_csv_bytes(rows, field_specs=field_specs)
     else:
         payload = scanner_rows_to_csv_bytes(rows)
@@ -1981,13 +2019,7 @@ def _with_latest_session_buy_turn_flags(
 
 
 def _last_us_market_session_date(run_at_kst: datetime) -> date:
-    us_now = run_at_kst.astimezone(US_EASTERN)
-    session_date = us_now.date()
-    if us_now.weekday() >= 5 or us_now.time() < dt_time(16, 0):
-        session_date -= timedelta(days=1)
-    while session_date.weekday() >= 5:
-        session_date -= timedelta(days=1)
-    return session_date
+    return last_close(run_at_kst)
 
 
 def _current_us_session_date(run_at_kst: datetime) -> date:
@@ -2919,7 +2951,7 @@ def build_transition_summary(
                     section_index=10,
                     section_total=section_total,
                     section_name=EARLY_SESSION_SECTION_TITLES["optimal_entry"],
-                    criteria=f"final_entry_score top {EARLY_SESSION_CORE_TOP_N} (gate off)",
+                    criteria=f"final_entry_score top {EARLY_SESSION_CORE_TOP_N} (gate on)",
                     rows=optimal_entry_rows_list,
                     summary_limit=summary_limit,
                     tag_builder=lambda row: str(dict(row or {}).get("early_optimal_entry_tag") or "-"),
@@ -3489,8 +3521,10 @@ def _build_post_close_digest_bundle(
     digest_metadata: Mapping[str, Any] | None = None,
     publish_required: bool = False,
 ) -> dict[str, Any]:
+    rows = list(rows)
+    valid_rows = [r for r in rows if not _is_skipped_scan_row(r)]
     digest = build_post_close_digest(
-        rows,
+        valid_rows,
         run_stamp=run_stamp,
         generated_at=run_at_kst,
         market_date=market_date,
@@ -3501,8 +3535,11 @@ def _build_post_close_digest_bundle(
     )
     if digest_metadata:
         digest.briefing_refs.update(dict(digest_metadata))
-    message_texts = build_post_close_message_texts(digest)
-    summary_text = "\n\n".join(message_texts)
+    full_text = "\n\n".join(build_post_close_message_texts(digest))
+    (out_dir / f"detail_{run_label}.txt").write_text(full_text, encoding="utf-8")
+    summary_text = short_report(rows, market_date, scan_label)
+    message_texts = [summary_text]
+    digest.briefing_refs["decision_summary"] = summary_text
     summary_path = out_dir / f"trend_turn_summary_{run_label}.txt"
     summary_path.write_text(summary_text, encoding="utf-8")
     local_paths = write_local_digest_artifacts(digest, out_dir=out_dir, relative_path="post_close")
@@ -3765,9 +3802,9 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
         for profile in list(artifact.get("profiles") or [])
     )
     source_universe_count_sum = sum(int(_safe_float(artifact.get("universe_count", 0))) for artifact in artifacts)
-    skip_count_sum = sum(int(_safe_float(artifact.get("skip_count", 0))) for artifact in artifacts)
+    source_skip_count = sum(int(_safe_float(artifact.get("skip_count", 0))) for artifact in artifacts)
 
-    csv_rows = _with_latest_session_buy_turn_flags(combined_rows, target_date=latest_session_date)
+    csv_rows = _with_latest_session_buy_turn_flags(_checked_rows(combined_rows, latest_session_date), target_date=latest_session_date)
     csv_rows = _with_post_close_cross_section_metrics(csv_rows, enabled=True)
     csv_rows = _with_post_close_setup_scores(csv_rows)
     csv_rows = _with_post_close_final_top20_scores(
@@ -3776,10 +3813,11 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
         scan_mode=scan_mode,
         top_n=FINAL_TOP_LIMIT,
     )
-    csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
+    csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
+    csv_rows = annotate_decisions(csv_rows, latest_session_date)
     analyzed_count = _count_analyzed_rows(csv_rows)
     csv_row_count = len(csv_rows)
 
@@ -3791,7 +3829,11 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     )
     rows_path = write_scan_rows_json(csv_rows, out_dir=out_dir, run_label=run_label)
     publish_enabled = bool(not args.dry_run and not getattr(args, "skip_digest_publish", False))
+    skip_count_sum = csv_row_count - analyzed_count
+    if not analyzed_count or analyzed_count < csv_row_count * 0.8:
+        raise RuntimeError(f"Insufficient valid close data: {analyzed_count}/{csv_row_count}. Publication blocked.")
     digest_metadata = {
+        "source_skip_count_sum": source_skip_count,
         "combined_universe": True,
         "universe_profiles": source_profiles,
         "dedup_removed_count": int(combined_payload.get("dedup_removed_count", 0)),
@@ -3820,7 +3862,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
         run_at_kst=run_at_kst,
         market_date=latest_session_date,
         scan_label=POST_CLOSE_COMBINED_SCAN_LABEL,
-        universe_count=source_universe_count_sum,
+        universe_count=csv_row_count,
         result_count=analyzed_count,
         skip_count=skip_count_sum,
         publish_enabled=publish_enabled,
@@ -3887,7 +3929,7 @@ def _build_early_session_sections(
 ) -> dict[str, Any]:
     row_list = [dict(row or {}) for row in (rows or [])]
     target_session_date = _resolve_target_session_date(run_at_kst, "early_session")
-    row_list = _with_latest_session_buy_turn_flags(row_list, target_date=target_session_date)
+    row_list = _with_latest_session_buy_turn_flags(_checked_rows(row_list, target_session_date), target_date=target_session_date)
     row_list = _with_post_close_cross_section_metrics(row_list, enabled=bool(cross_section_enabled))
     row_list = _with_post_close_setup_scores(row_list)
     row_list = _with_post_close_final_top20_scores(
@@ -3895,9 +3937,11 @@ def _build_early_session_sections(
         run_at_kst=run_at_kst,
         scan_mode="early_session",
         top_n=max(0, int(top_n or 0)),
-        apply_gate=False,
+        apply_gate=True,
     )
     row_list, market_cap_covered_count = _with_early_session_flow_metrics(row_list)
+    row_list = annotate_rows_with_scan_taxonomy(row_list, target_date=target_session_date)
+    row_list = annotate_decisions(row_list, target_session_date, "early_session")
 
     detected_turn_rows = select_us_session_turn_rows(row_list, run_at_kst=run_at_kst, scan_mode="early_session")
     turn_rows = filter_turn_rows_for_telegram(detected_turn_rows, min_volume_ratio_20_exclusive=volume_threshold)
@@ -3963,7 +4007,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             f"source_rows={int(merged_payload.get('source_row_count', 0))} "
             f"source_sum={int(merged_payload.get('source_result_count_sum', 0))}"
         )
-        csv_rows = _with_latest_session_buy_turn_flags(merged_rows, target_date=latest_session_date)
+        csv_rows = _with_latest_session_buy_turn_flags(_checked_rows(merged_rows, latest_session_date), target_date=latest_session_date)
         csv_rows = _with_post_close_cross_section_metrics(csv_rows, enabled=True)
         csv_rows = _with_post_close_setup_scores(csv_rows)
         csv_rows = _with_post_close_final_top20_scores(
@@ -3972,10 +4016,11 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             scan_mode=scan_mode,
             top_n=FINAL_TOP_LIMIT,
         )
-        csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
+        csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
+        csv_rows = annotate_decisions(csv_rows, latest_session_date)
         analyzed_count = _count_analyzed_rows(csv_rows)
         csv_row_count = len(csv_rows)
         csv_path = write_scan_csv(
@@ -4011,7 +4056,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             scan_label=scan_label,
             universe_count=int(_safe_float(merged_payload.get("universe_count", 0))),
             result_count=analyzed_count,
-            skip_count=int(_safe_float(merged_payload.get("skip_count_sum", 0))),
+            skip_count=csv_row_count - analyzed_count,
             publish_enabled=bool(
                 merge_ready
                 and universe_profile == "default"
@@ -4086,7 +4131,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             f"skips={len(scan_result.skips)} total_sec={_safe_float(scan_result.perf.get('total_seconds', 0)):.1f}"
         )
 
-        csv_rows = _with_latest_session_buy_turn_flags(scan_result.rows, target_date=latest_session_date)
+        csv_rows = _with_latest_session_buy_turn_flags(_checked_rows(scan_result.rows, latest_session_date), target_date=latest_session_date)
         csv_rows = _with_post_close_cross_section_metrics(csv_rows, enabled=shard_count <= 1)
         csv_rows = _with_post_close_setup_scores(csv_rows)
         csv_rows = _with_post_close_final_top20_scores(
@@ -4095,10 +4140,11 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
             scan_mode=scan_mode,
             top_n=FINAL_TOP_LIMIT,
         )
-        csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
+        csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
+        csv_rows = annotate_decisions(csv_rows, latest_session_date)
         analyzed_count = _count_analyzed_rows(csv_rows)
         csv_row_count = len(csv_rows)
         csv_path = write_scan_csv(
@@ -4364,7 +4410,7 @@ def _run_pre_market(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
 
 
 def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: Path) -> int:
-    """23시 얼리세션 모드: period=1y + 시간비례 거래량 기준 적용."""
+    """뉴욕 10시 얼리세션 모드: period=1y + 시간비례 거래량 기준 적용."""
     explicit_run_stamp = str(getattr(args, "run_stamp", "") or "").strip()
     run_stamp = explicit_run_stamp or _resolve_cli_run_stamp(args, run_at_kst=run_at_kst)
     run_stamp_key = f"{run_stamp}_early_session"
@@ -4433,13 +4479,13 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
                 *EARLY_SESSION_EXTRA_FIELD_SPECS,
             ],
         )
-        rows_path = write_scan_rows_json(merged_rows, out_dir=out_dir, run_label=run_label)
+        rows_path = write_scan_rows_json(csv_rows, out_dir=out_dir, run_label=run_label)
         summary_text = build_transition_summary(
             turn_rows,
             run_at_kst=run_at_kst,
             universe_count=int(_safe_float(merged_payload.get("universe_count", 0))),
             result_count=analyzed_count,
-            skip_count=int(_safe_float(merged_payload.get("skip_count_sum", 0))),
+            skip_count=csv_row_count - analyzed_count,
             scan_label=scan_label,
             detected_turn_count=len(detected_turn_rows),
             summary_limit=int(args.summary_limit),
@@ -4456,6 +4502,8 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
             optimal_entry_rows=optimal_entry_rows,
         )
         summary_path = out_dir / f"trend_turn_summary_{run_label}.txt"
+        (out_dir / f"detail_{run_label}.txt").write_text(summary_text, encoding="utf-8")
+        summary_text = short_report(csv_rows, _current_us_session_date(run_at_kst), scan_label, mode="early_session")
         summary_path.write_text(summary_text, encoding="utf-8")
 
         merge_ready = bool(merged_payload.get("merge_ready", False))
@@ -4569,7 +4617,7 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
                 *EARLY_SESSION_EXTRA_FIELD_SPECS,
             ],
         )
-        rows_path = write_scan_rows_json(scan_result.rows, out_dir=out_dir, run_label=run_label)
+        rows_path = write_scan_rows_json(csv_rows, out_dir=out_dir, run_label=run_label)
         summary_text = build_transition_summary(
             turn_rows,
             run_at_kst=run_at_kst,
@@ -4592,6 +4640,8 @@ def _run_early_session(args: argparse.Namespace, *, run_at_kst: datetime, out_di
             optimal_entry_rows=optimal_entry_rows,
         )
         summary_path = out_dir / f"trend_turn_summary_{run_label}.txt"
+        (out_dir / f"detail_{run_label}.txt").write_text(summary_text, encoding="utf-8")
+        summary_text = short_report(csv_rows, _current_us_session_date(run_at_kst), scan_label, mode="early_session")
         summary_path.write_text(summary_text, encoding="utf-8")
 
         write_json(
@@ -4656,6 +4706,8 @@ def main() -> int:
         raise RuntimeError("--shard-index out of range")
 
     print(f"[MAIN] scan_mode={scan_mode}")
+    if scan_mode in ("early_session", "pre_market") and not in_window(run_at_kst, scan_mode):
+        raise RuntimeError(f"Outside {scan_mode} trading window. No snapshot published.")
 
     if list(getattr(args, "combine_final_dirs", []) or []):
         if scan_mode != "post_close":

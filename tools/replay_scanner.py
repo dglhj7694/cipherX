@@ -1,0 +1,61 @@
+"""Offline acceptance check using two unmodified post-close final artifacts."""
+import argparse
+from collections import Counter
+from datetime import datetime
+import json
+from pathlib import Path
+
+from scripts.daily_scan_and_notify import _run_post_close_combined
+from telegram_pipeline.decisions import entry_block, price_error
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def replay(root, out):
+    folders = [p for p in root.glob("daily-scan-*final-*") if "combined" not in p.name]
+    if len(folders) != 2:
+        raise ValueError("Expected default and extended final artifact directories")
+    folders.sort(key=lambda p: "ext-" in p.name)
+    metadata = read(next(folders[0].glob("run_meta_*_merged.json")))
+    stamp = metadata["run_stamp"]
+    out.mkdir(parents=True, exist_ok=True)
+    args = argparse.Namespace(combine_final_dirs=folders, run_stamp=stamp, dry_run=True,
+                              skip_telegram=True, skip_digest_publish=True)
+    _run_post_close_combined(args, run_at_kst=datetime.fromisoformat(metadata["run_at_kst"]), out_dir=out)
+    rows = read(out / f"scan_rows_{stamp}_combined_merged.json")
+    digest = read(out / "telegram_digest/post_close/latest.json")
+    day = datetime.fromisoformat(digest["market_date"]).date()
+    valid = [r for r in rows if r["scan_status"] != "skipped"]
+    buys = sorted((r for r in valid if r["decision"] == "BUY_CANDIDATE"), key=lambda r: int(r["qbs_rank"]))
+    tickers = [r["ticker"] for r in buys]
+    sections = {s["key"]: [i["ticker"] for i in s["items"]] for s in digest["sections"]}
+    summary = digest["briefing_refs"]["decision_summary"]
+    risk = set().union(*(sections[k] for k in ("scan_taxonomy_avoid", "sell_risk", "chase_risk")))
+    stats = dict(day=str(day), total=len(rows), valid=len(valid), skipped=len(rows)-len(valid),
+                 directions=Counter(r["market_direction"] for r in valid),
+                 actions=Counter(r["decision"] for r in rows),
+                 exclusions=Counter(r["scan_skip_reason"] for r in rows if r["decision"] == "NO_DATA"),
+                 candidates=tickers, shown=sections["qbs_buy_now"], chars=len(summary),
+                 conflicts=sorted(set(tickers) & risk))
+    evidence = json.dumps(stats, ensure_ascii=False)
+    print("VERIFIED", evidence)
+    print(summary)
+    (out / "verification.json").write_text(evidence, encoding="utf-8")
+    assert len(rows) == len(set(r["ticker"] for r in rows)) == digest["universe_count"]
+    assert len(valid) == digest["result_count"] == len(rows) - digest["skip_count"]
+    assert all(not price_error(r, day) for r in valid)
+    assert not stats["conflicts"] and all(not entry_block(r, day) for r in buys)
+    assert set(tickers) == {r["ticker"] for r in rows if r.get("qbs_bucket") == "BUY_NOW"}
+    assert sections["qbs_buy_now"] == tickers[:20] and len(summary) < 3500
+    if stamp == "50994690608-1":
+        assert (len(rows), len(valid), str(day)) == (3092, 3040, "2026-12-21")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    replay(args.root, args.out)
