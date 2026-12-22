@@ -462,6 +462,32 @@ def rank_final_buy_candidates(
     return candidates
 
 
+def scored_sections(rows):
+    """Use the full ranked universe, independent of the size of display sections."""
+    keys = {BUCKET_BUY_NOW: QBS_BUY_NOW_KEY, BUCKET_CHASE_WATCH: QBS_CHASE_WATCH_KEY,
+            BUCKET_PULLBACK_WAIT: QBS_PULLBACK_WAIT_KEY}
+    sections = {k: [] for k in QBS_OUTPUT_KEYS}
+    for r in rows:
+        bucket = r.get("qbs_bucket")
+        if bucket not in keys or not r.get("qbs_rank"):
+            continue
+        key = keys[bucket]
+        if r["qbs_rank"] > QBS_OUTPUT_LIMITS[key]:
+            continue
+        flags = {k: r.get(k) for k in ("strength_score", "timing_score", "setup", "close_rr",
+                                       "risk_pct", "score_version", "chg_5d", "rsi", "ret20_pct", "score_detail")}
+        flags.update(ma20_dist_pct=r.get("dist_sma20_pct"), high_pos_pct=r.get("drawdown_from_52w_high_pct"),
+                     ret_1m_pct=r.get("ret20_pct"), ret_1y_pct=r.get("ret252_pct"))
+        sections[key].append(FinalBuyCandidate(
+            ticker=r["ticker"], qbs_score=r["qbs_score"], bucket=bucket, rank=r["qbs_rank"],
+            tags=[r.get("swing_block") or r["setup"]], price=r["price"], chg_pct=r["chg"],
+            chg_value=r.get("chg_value"), volume_ratio_20=r.get("rvol"), source_flags=flags,
+            risk_flags=[r["qbs_risk_flags"]] if r.get("qbs_risk_flags") else []))
+    for candidates in sections.values():
+        candidates.sort(key=lambda c: c.rank)
+    return sections
+
+
 def build_final_buy_sections(
     section_rows: Mapping[str, Iterable[Mapping[str, Any]]],
     *,
@@ -490,6 +516,10 @@ def annotate_rows_with_qbs(
     target_date: date,
 ) -> list[dict[str, Any]]:
     row_list = [dict(row or {}) for row in rows or []]
+    if any("quality_checked" in row for row in row_list):
+        from .swing import rank_close
+        return rank_close(row_list, target_date)
+    # Legacy unverified fixtures and callers with section-only rows.
     section_rows = select_post_close_sections(row_list, target_date=target_date)
     candidates = rank_final_buy_candidates(section_rows, target_date=target_date)
     by_ticker = {candidate.ticker: candidate for candidate in candidates}

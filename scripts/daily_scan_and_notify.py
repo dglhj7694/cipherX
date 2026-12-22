@@ -26,6 +26,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from scripts.quote_retry import retry_cache_lock
 from scripts.market_clock import in_window, last_close
+from telegram_pipeline.swing import SCORE_FIELDS, bar_features, rank_close
 from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health, report_context
 from telegram_pipeline.outcomes import track
 from telegram_pipeline.publisher import previous_close
@@ -57,7 +58,6 @@ from strategy import build_strategy_payload
 from etf_sources import resolve_etf_universe
 from telegram_pipeline import (
     SCAN_TAXONOMY_TABS,
-    annotate_rows_with_qbs,
     annotate_rows_with_startup9_confirm,
     annotate_rows_with_scan_taxonomy,
     annotate_rows_with_technical_buy,
@@ -1255,7 +1255,8 @@ def _checked_rows(rows, target_date):
                 row["scan_status"] = "ok"
         row["quality_checked"] = not _is_skipped_scan_row(row)
         # A prior profile's verdict is not an input to a fresh combined ranking.
-        for key in ("decision", "decision_reason", "qbs_risk_flags", "qbs_bucket"):
+        for key in ("decision", "decision_reason", "qbs_risk_flags", "qbs_bucket", "qbs_score",
+                    "score_version", "swing_block", "qbs_rank", "qbs_tags"):
             row.pop(key, None)
         checked.append(row)
     return checked
@@ -1595,6 +1596,9 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
         else:
             latest_bar_date = str(latest_bar)[:10] if latest_bar is not None else ""
         advanced_metrics = _compute_post_close_row_metrics(frame)
+        advanced_metrics.update(bar_features(frame))
+        if not _safe_float(latest.get("EMA8")) > 0:
+            advanced_metrics["dist_ema8_pct"] = None
 
         row = {
             "ticker": ticker,
@@ -1785,7 +1789,7 @@ def write_scan_csv(
     output_path = out_dir / f"scanner_full_{run_label}.csv"
     if extra_field_specs:
         field_specs = _unique_field_specs([*scanner_csv_field_specs(), *[dict(spec) for spec in extra_field_specs]])
-        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date", "price", "chg", *PLAN_FIELDS]
+        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date", "price", "chg", *SCORE_FIELDS, *PLAN_FIELDS]
         field_specs.sort(key=lambda spec: priority.index(spec["key"]) if spec["key"] in priority else len(priority))
         payload = scanner_rows_to_csv_bytes(rows, field_specs=field_specs)
     else:
@@ -3578,8 +3582,8 @@ def _build_post_close_digest_bundle(
 def _post_close_extra_field_specs(*, include_combined_source: bool = False) -> list[dict[str, str]]:
     specs: list[dict[str, str]] = []
     specs.extend(dict(spec) for spec in SCAN_STATUS_FIELD_SPECS)
+    specs.extend({"key": k, "label": v} for k, v in {**SCORE_FIELDS, **PLAN_FIELDS}.items())
     if include_combined_source:
-        specs.extend({"key": k, "label": v} for k, v in PLAN_FIELDS.items())
         specs.extend(dict(spec) for spec in POST_CLOSE_COMBINED_SOURCE_FIELD_SPECS)
     specs.extend(dict(spec) for spec in POST_CLOSE_LATEST_SESSION_FIELD_SPECS)
     specs.extend(dict(spec) for spec in POST_CLOSE_FINAL_ENTRY_FIELD_SPECS)
@@ -3832,7 +3836,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
-    csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
+    csv_rows = rank_close(csv_rows, latest_session_date)
     csv_rows = annotate_decisions(csv_rows, latest_session_date)
     analyzed_count = _count_analyzed_rows(csv_rows)
     csv_row_count = len(csv_rows)
@@ -4045,7 +4049,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
         csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
-        csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
+        csv_rows = rank_close(csv_rows, latest_session_date)
         csv_rows = annotate_decisions(csv_rows, latest_session_date)
         analyzed_count = _count_analyzed_rows(csv_rows)
         csv_row_count = len(csv_rows)
@@ -4170,7 +4174,7 @@ def _run_post_close(args: argparse.Namespace, *, run_at_kst: datetime, out_dir: 
         csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
         csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
-        csv_rows = annotate_rows_with_qbs(csv_rows, target_date=latest_session_date)
+        csv_rows = rank_close(csv_rows, latest_session_date)
         csv_rows = annotate_decisions(csv_rows, latest_session_date)
         analyzed_count = _count_analyzed_rows(csv_rows)
         csv_row_count = len(csv_rows)

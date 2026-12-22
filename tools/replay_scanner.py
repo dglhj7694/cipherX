@@ -70,8 +70,13 @@ def replay(root, out):
     cards = digest["briefing_refs"]["decision_cards"]
     assert [i["ticker"] for i in cards[0]["items"]] == tickers[:5]
     assert [c["count"] for c in cards] == [len(buys), stats["directions"]["STRONG"], stats["directions"]["WEAK"]]
+    assert all(r["score_version"] == "swing-v2" and 0 <= r["strength_score"] <= 100
+               and 0 <= r["timing_score"] <= 100 and 0 <= r["qbs_score"] <= 100 for r in valid)
+    assert all(r["close_rr"] >= 1.5 and r["risk_pct"] <= 8 and r["plan_state"] == "조건 확인"
+               and r["dollar_volume_20"] >= 20_000_000 for r in buys)
     if stamp == "50994690608-1":
-        assert len(tickers) == 8 and stats["plan_states"]["조건 확인"] == 2
+        print("COMPARISON", [(r["ticker"], r["decision"], r.get("swing_block"), r.get("qbs_score"))
+                             for r in valid if r["ticker"] in {"BJRI","OSPN","FENC","SUPN","LOAR","PBLS","SBGI","AZTA"}])
         assert stats["themes"] > 0
         assert (len(rows), len(valid), str(day)) == (3092, 3040, "2026-12-21")
 

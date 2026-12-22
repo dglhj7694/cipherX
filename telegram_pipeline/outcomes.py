@@ -79,7 +79,9 @@ def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices):
     prior = {item["ticker"] for item in days.get(sessions[-2], [])} if len(sessions) > 1 else set()
     days.setdefault(current, [
         {"ticker": p["ticker"], "state": p["plan_state"], "strategy": p.get("plan_strategy", "미분류"),
-         "repeat": p["ticker"] in prior, "results": {}} for p in plans
+         "repeat": p["ticker"] in prior, "results": {},
+         **{k: p[k] for k in ("score_version", "qbs_score", "strength_score", "timing_score", "setup",
+                               "plan_entry", "plan_stop", "plan_target1") if k in p}} for p in plans
     ])
     due, pending = [], defaultdict(int)
     for i, signal in enumerate(sessions):
@@ -108,14 +110,26 @@ def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices):
         print(f"::warning::Missing mature observations {dict(missing)}")
     records = [item for cohort in days.values() for item in cohort]
     summary, by_strategy, ready = {}, {}, {}
+    by_version, by_score = {}, {}
     for h in HORIZONS:
         key = str(h)
         settled = [r for r in records if key in r["results"]]
         summary[key] = dict(_stats([r["results"][key] for r in settled]),
                             pending=pending[key], missing=missing[key])
         ready[key] = _stats([r["results"][key] for r in settled if r["state"] == "조건 확인"])
+        versions, bands = defaultdict(list), defaultdict(list)
+        for item in settled:
+            version = item.get("score_version", "legacy")
+            versions[version].append(item["results"][key])
+            score = number(item.get("qbs_score"))
+            if score is not None:
+                band = "90–100" if score >= 90 else "80–<90" if score >= 80 else "70–<80"
+                bands[f"{version} · {band}"].append(item["results"][key])
+        by_version[key] = {name: _stats(values) for name, values in sorted(versions.items())}
+        by_score[key] = {name: _stats(values) for name, values in sorted(bands.items())}
         grouped = defaultdict(list)
         for item in settled:
             grouped[item["strategy"]].append(item["results"][key])
         by_strategy[key] = {name: _stats(values) for name, values in sorted(grouped.items())}
-    return dict(version=1, days=days, summary=summary, ready=ready, by_strategy=by_strategy)
+    return dict(version=1, days=days, summary=summary, ready=ready, by_strategy=by_strategy,
+                by_version=by_version, by_score=by_score)

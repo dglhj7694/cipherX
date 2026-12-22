@@ -106,14 +106,23 @@ def enrich_close(rows, groups=None):
         themes.append(dict(stats, theme=name, total=len(universe), spread5=edge, direction=direction,
                            movers=", ".join(f"{t} {float(valid[t]['chg']):+.1f}%" for t in movers[:3])))
     themes.sort(key=lambda x: (-x["spread5"], x["theme"]))
-    plans = []
+    plans, watch = [], []
+    version = next(iter(valid.values())).get("score_version")
     for ticker, row in valid.items():
         row["themes"] = " · ".join(memberships.get(ticker, []))
         if row.get("decision") == "BUY_CANDIDATE":
-            plan = entry_plan(row)
+            plan = ({k: row[k] for k in PLAN_FIELDS if k in row} if version else entry_plan(row))
+            if version:
+                plan.update({k: row.get(k) for k in ("strength_score", "timing_score", "score_version",
+                            "setup", "qbs_score", "score_detail", "risk_pct", "close_rr", "rvol")})
             row.update(plan)
             plans.append(dict(plan, ticker=ticker, rank=int(row["qbs_rank"]), price=round(row["price"], 2)))
-    return {"regime": regime, "breadth": breadth, "themes": themes,
+        elif (version and row.get("decision") == "WATCH" and (row.get("strength_score") or 0) >= 70
+              and (number(row.get("dollar_volume_20")) or 0) >= 20_000_000 and row["price"] >= 5
+              and not row.get("scan_taxonomy_risk_flags")):
+            watch.append({k: row.get(k) for k in ("ticker", "strength_score", "timing_score", "decision_reason")})
+    watch.sort(key=lambda r: (-r["strength_score"], -r["timing_score"], r["ticker"]))
+    return {"regime": regime, "breadth": breadth, "themes": themes, "watch": watch[:10], "score_version": version,
             "plans": sorted(plans, key=lambda x: x["rank"])}
 
 
@@ -141,8 +150,14 @@ def report_context(context, performance):
                           f"{p['plan_target1']:.2f} · {p['plan_rr']:.2f}R")
             lines.append(f"{p['ticker']} · {p['plan_state']}{detail}")
         lines.append("실적 일정과 다음 시가의 갭은 별도 확인")
+    if context.get("watch"):
+        lines.append("강도 상위 관찰 · 매수 보류")
+        for w in context["watch"][:3]:
+            lines.append(f"• {w['ticker']} · 강도 {w['strength_score']:.1f} · 타이밍 {w['timing_score']} · {w['decision_reason']}")
     summary = performance.get("summary", {}).get("5", {})
+    if context.get("score_version"):
+        summary = performance.get("by_version", {}).get("5", {}).get(context["score_version"], {})
     if summary.get("n"):
-        lines.append(f"최근 5일 보유 성과 · {summary['n']}건 · 평균 {summary['mean']:+.2f}% · "
+        lines.append(f"동일 모형 5일 보유 성과 · {summary['n']}건 · 평균 {summary['mean']:+.2f}% · "
                      f"SPY 대비 {summary['excess']:+.2f}%p (비용 전)")
     return "\n".join(lines)
