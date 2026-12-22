@@ -22,7 +22,7 @@ def write_local_digest_artifacts(
     runs_dir.mkdir(parents=True, exist_ok=True)
     latest_path = digest_dir / "latest.json"
     versioned_path = runs_dir / f"{digest.run_stamp}.json"
-    payload = json.dumps(digest.to_dict(), ensure_ascii=False, indent=2)
+    payload = json.dumps(digest.to_dict(), ensure_ascii=False, separators=(",", ":"))
     versioned_path.write_text(payload, encoding="utf-8")
     latest_path.write_text(payload, encoding="utf-8")
     return {
@@ -74,7 +74,30 @@ def _ensure_branch(repo_full_name: str, branch: str, token: str) -> None:
     )
 
 
-def _upsert_file(repo_full_name: str, branch: str, path: str, content: str, token: str, commit_message: str) -> None:
+def previous_close(day):
+    """Read by blob SHA to bind the history and the eventual update to one snapshot."""
+    repo = os.getenv("DIGEST_PUBLISH_REPO") or os.environ["GITHUB_REPOSITORY"]
+    token = os.getenv("DIGEST_PUBLISH_TOKEN") or os.getenv("GITHUB_TOKEN") or os.environ["GH_TOKEN"]
+    branch = os.getenv("DIGEST_PUBLISH_BRANCH") or "telegram-digest"
+    base = (os.getenv("DIGEST_PUBLISH_PATH") or "post_close").strip("/")
+    url = f"https://api.github.com/repos/{repo}/contents/{base}/latest.json"
+    response = requests.get(url, headers=_api_headers(token), params={"ref": branch}, timeout=20)
+    if response.status_code == 404:
+        return {}, ""
+    response.raise_for_status()
+    sha = response.json()["sha"]
+    headers = dict(_api_headers(token), Accept="application/vnd.github.raw+json")
+    blob = requests.get(f"https://api.github.com/repos/{repo}/git/blobs/{sha}", headers=headers, timeout=30)
+    blob.raise_for_status()
+    previous = blob.json()
+    if not previous.get("market_date") or previous["market_date"] > day.isoformat():
+        raise RuntimeError("Missing or newer published session. Refusing to overwrite.")
+    refs = previous.get("briefing_refs") or {}
+    return refs.get("performance", {}), sha
+
+
+def _upsert_file(repo_full_name: str, branch: str, path: str, content: str, token: str, commit_message: str,
+                 expected_sha: str | None = None) -> None:
     contents_url = f"https://api.github.com/repos/{repo_full_name}/contents/{path}"
     response = requests.get(contents_url, headers=_api_headers(token), timeout=20, params={"ref": branch})
     sha = ""
@@ -83,6 +106,8 @@ def _upsert_file(repo_full_name: str, branch: str, path: str, content: str, toke
     elif response.status_code != 404:
         response.raise_for_status()
 
+    if expected_sha is not None and sha != expected_sha:
+        raise RuntimeError("Published close changed during the scan. Retry with fresh history.")
     body: dict[str, Any] = {
         "message": commit_message,
         "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
@@ -108,17 +133,9 @@ def publish_digest_to_github(
         raise RuntimeError("repo_full_name, branch, and token are required")
 
     _ensure_branch(repo_full_name, branch, token)
-    payload = json.dumps(digest.to_dict(), ensure_ascii=False, indent=2)
+    payload = json.dumps(digest.to_dict(), ensure_ascii=False, separators=(",", ":"))
     latest_remote_path = f"{clean_base_path}/latest.json"
     versioned_remote_path = f"{clean_base_path}/runs/{digest.run_stamp}.json"
-    _upsert_file(
-        repo_full_name,
-        branch,
-        latest_remote_path,
-        payload,
-        token,
-        commit_message=f"Publish telegram digest latest for {digest.run_stamp}",
-    )
     _upsert_file(
         repo_full_name,
         branch,
@@ -126,6 +143,15 @@ def publish_digest_to_github(
         payload,
         token,
         commit_message=f"Publish telegram digest run {digest.run_stamp}",
+    )
+    _upsert_file(
+        repo_full_name,
+        branch,
+        latest_remote_path,
+        payload,
+        token,
+        expected_sha=digest.briefing_refs.get("previous_blob"),
+        commit_message=f"Publish telegram digest latest for {digest.run_stamp}",
     )
     return {
         "ok": True,
@@ -155,6 +181,9 @@ def publish_digest_if_configured(
     if not repo_full_name:
         return {"ok": False, "skipped": True, "reason": "missing_repo"}
 
+    # A standalone profile must never replace the combined observation history.
+    if not digest.briefing_refs.get("combined_universe"):
+        base_path = base_path.rstrip("/") + "/standalone"
     return publish_digest_to_github(
         digest,
         repo_full_name=repo_full_name,

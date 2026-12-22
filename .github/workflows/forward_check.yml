@@ -1,0 +1,69 @@
+name: Scanner forward checks
+on:
+  push:
+    branches: ["quality/forward-scan-20261222"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -q -r requirements.txt pytest
+      - name: Regression suite
+        run: |
+          python -m pytest tests --ignore=tests/manual --tb=short -q --disable-warnings >/tmp/tests.log 2>&1 || { tail -90 /tmp/tests.log; exit 1; }
+          tail -5 /tmp/tests.log
+      - name: Retrieve two source scans
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50994690608
+          pattern: daily-scan-*final-50994690608
+          path: /tmp/replay
+      - name: Rebuild the last completed close, offline
+        if: ${{ !cancelled() }}
+        run: |
+          python -m tools.replay_scanner /tmp/replay /tmp/verified
+          cp /tmp/verified/telegram_digest/post_close/latest.json /tmp/verified/
+      - name: Check live data access and prior snapshot
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          from datetime import date
+          from telegram_pipeline.publisher import previous_close
+          from telegram_pipeline.outcomes import track
+          from app_ui.pages.home_page import fetch_digest_from_github
+          import os
+          from scripts.market_clock import NY, last_close
+          from datetime import datetime
+          p,sha=previous_close(last_close(datetime.now(NY)))
+          prev=fetch_digest_from_github(repo=os.environ["GITHUB_REPOSITORY"], branch="telegram-digest",token=os.environ['GITHUB_TOKEN'])
+          print("PRIOR",prev["market_date"],sha,len(prev["sections"]))
+          quotes=track(date(2026,12,21),[],{"version":1,"days":{"2026-11-19":[{"ticker":"MU","strategy":"example","state":"test","results":{}}]}})
+          print("HISTORY_SAMPLE",quotes["summary"])
+          PY
+      - name: Save evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified
+          path: |
+            /tmp/tests.log
+            /tmp/verified/*.csv
+            /tmp/verified/*.txt
+            /tmp/verified/latest.json
+            /tmp/verified/verification.json
+            /tmp/verified/insights.json
+            /tmp/verified/performance.json
