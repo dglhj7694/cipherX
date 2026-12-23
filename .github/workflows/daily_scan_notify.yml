@@ -1,341 +1,75 @@
-name: Daily Scan Notify
-
+name: Deliver verified V3 report parts
 on:
-  schedule:
-    - cron: "15 16 * * 1-5"
-      timezone: "America/New_York"
-  workflow_dispatch:
-
+  push:
+    branches: ['ops/v3-market-51271487068']
 permissions:
   contents: read
-
-concurrency:
-  group: daily-scan-notify
-  cancel-in-progress: false
-
+  actions: read
 jobs:
-  market_session:
+  deliver:
+    if: github.event.before == 'b430d181c4ca4f2a140144d38397d910799a1173' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      run: ${{ steps.clock.outputs.run }}
-      market_date: ${{ steps.clock.outputs.market_date }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: python -m pip install 'pandas-market-calendars>=5,<6' tzdata requests
-      - id: clock
+          python-version: '3.12'
+      - run: python -m pip install -q requests
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-scan-combined-final-51271487068
+          path: saved
+          run-id: '51271487068'
+          github-token: ${{ github.token }}
+      - name: Send checked parts to configured Telegram chat
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python -m scripts.daily_session
-
-  market_briefing:
-    needs: market_session
-    if: ${{ needs.market_session.outputs.run == 'true' }}
-    name: market-briefing
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 60
-    env:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      PYTHONPATH: ${{ github.workspace }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Prepare market overview without sending
-        run: |
-          python -m scripts.market_daily_briefing_notify \
-            --skip-telegram --out-dir artifacts/daily_scan/market_briefing
-
-      - name: Upload market briefing artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: market-briefing-${{ github.run_id }}
-          path: artifacts/daily_scan/market_briefing/*
-          if-no-files-found: ignore
-
-  scan_shard:
-    name: scan-shard-${{ matrix.shard_index }}
-    runs-on: ubuntu-latest
-    needs:
-      - market_session
-    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard_index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    env:
-      PYTHONPATH: ${{ github.workspace }}
-      DAILY_MARKET_DATE: ${{ needs.market_session.outputs.market_date }}
-      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run shard scan
-        run: |
-          python -m scripts.daily_scan_and_notify \
-            --out-dir artifacts/daily_scan/shard_${{ matrix.shard_index }} \
-            --skip-telegram \
-            --shard-count 12 \
-            --shard-index ${{ matrix.shard_index }} \
-            --run-stamp "$RUN_STAMP"
-
-      - name: Upload shard artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-scan-shard-${{ matrix.shard_index }}-${{ github.run_id }}
-          path: artifacts/daily_scan/shard_${{ matrix.shard_index }}/*
-          if-no-files-found: error
-
-  merge_and_notify:
-    name: merge-default-artifacts
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs:
-      - market_session
-      - scan_shard
-    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
-    env:
-      PYTHONPATH: ${{ github.workspace }}
-      DAILY_MARKET_DATE: ${{ needs.market_session.outputs.market_date }}
-      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Download shard artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: daily-scan-shard-*-${{ github.run_id }}
-          path: artifacts/daily_scan/merge_inputs
-          merge-multiple: true
-
-      - name: Merge default scan artifacts
-        run: |
-          python -m scripts.daily_scan_and_notify \
-            --out-dir artifacts/daily_scan/final \
-            --merge-dir artifacts/daily_scan/merge_inputs \
-            --run-stamp "$RUN_STAMP" \
-            --skip-telegram \
-            --skip-digest-publish
-
-      - name: Upload merged artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-scan-final-${{ github.run_id }}
-          path: artifacts/daily_scan/final/*
-          if-no-files-found: ignore
-
-  extended_scan_shard:
-    name: extended-scan-shard-${{ matrix.shard_index }}
-    runs-on: ubuntu-latest
-    needs:
-      - market_session
-      - merge_and_notify
-    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard_index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    env:
-      PYTHONPATH: ${{ github.workspace }}
-      DAILY_MARKET_DATE: ${{ needs.market_session.outputs.market_date }}
-      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run extended shard scan (Russell2000)
-        run: |
-          python -m scripts.daily_scan_and_notify \
-            --out-dir artifacts/daily_scan_ext/shard_${{ matrix.shard_index }} \
-            --skip-telegram \
-            --shard-count 12 \
-            --shard-index ${{ matrix.shard_index }} \
-            --run-stamp "$RUN_STAMP" \
-            --universe-profile russell2000
-
-      - name: Upload extended shard artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-scan-ext-shard-${{ matrix.shard_index }}-${{ github.run_id }}
-          path: artifacts/daily_scan_ext/shard_${{ matrix.shard_index }}/*
-          if-no-files-found: error
-
-  extended_merge_and_notify:
-    name: merge-russell2000-artifacts
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs:
-      - market_session
-      - extended_scan_shard
-    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
-    env:
-      PYTHONPATH: ${{ github.workspace }}
-      DAILY_MARKET_DATE: ${{ needs.market_session.outputs.market_date }}
-      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Download extended shard artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: daily-scan-ext-shard-*-${{ github.run_id }}
-          path: artifacts/daily_scan_ext/merge_inputs
-          merge-multiple: true
-
-      - name: Merge Russell2000 scan artifacts
-        run: |
-          python -m scripts.daily_scan_and_notify \
-            --out-dir artifacts/daily_scan_ext/final \
-            --merge-dir artifacts/daily_scan_ext/merge_inputs \
-            --run-stamp "$RUN_STAMP" \
-            --universe-profile russell2000 \
-            --skip-telegram \
-            --skip-digest-publish
-
-      - name: Upload extended merged artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-scan-ext-final-${{ github.run_id }}
-          path: artifacts/daily_scan_ext/final/*
-          if-no-files-found: ignore
-
-  combine_and_notify:
-    name: combine-and-notify
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs:
-      - market_session
-      - merge_and_notify
-      - extended_merge_and_notify
-      - market_briefing
-    if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
-    env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      DIGEST_PUBLISH_TOKEN: ${{ secrets.DIGEST_PUBLISH_TOKEN || github.token }}
-      DIGEST_PUBLISH_REPO: ${{ github.repository }}
-      DIGEST_PUBLISH_BRANCH: telegram-digest
-      DIGEST_PUBLISH_PATH: post_close
-      PYTHONPATH: ${{ github.workspace }}
-      DAILY_MARKET_DATE: ${{ needs.market_session.outputs.market_date }}
-      RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Download default final artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: daily-scan-final-${{ github.run_id }}
-          path: artifacts/daily_scan_combined/default
-
-      - name: Download Russell2000 final artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: daily-scan-ext-final-${{ github.run_id }}
-          path: artifacts/daily_scan_combined/russell2000
-
-      - name: Download optional market overview
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: market-briefing-${{ github.run_id }}
-          path: artifacts/daily_scan_combined/briefing
-
-      - name: Combine universes, publish digest, and notify
-        env:
-          DAILY_BRIEFING_DIR: artifacts/daily_scan_combined/briefing
-        run: |
-          python -m scripts.daily_scan_and_notify \
-            --out-dir artifacts/daily_scan_combined/final \
-            --combine-final-dirs \
-              artifacts/daily_scan_combined/default \
-              artifacts/daily_scan_combined/russell2000 \
-            --run-stamp "$RUN_STAMP"
-
-      - name: Upload combined artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-scan-combined-final-${{ github.run_id }}
-          path: artifacts/daily_scan_combined/final/*
-          if-no-files-found: error
+          python -u - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, time, requests, importlib.util
+          spec=importlib.util.spec_from_file_location("sender", "telegram_pipeline/sender.py")
+          sender=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(sender)
+          path=Path("saved/scanner_full_51271487068-1_combined_merged.csv")
+          d=json.loads(Path("saved/telegram_digest/post_close/latest.json").read_text())
+          assert d["market_date"]=="2026-12-22" and d["run_stamp"]=="51271487068-1"
+          assert d["briefing_refs"]["insights"]["score_version"]=="swing-v3"
+          assert hashlib.sha256(path.read_bytes()).hexdigest()=="d7a001c060310548f3d8fb467a0557958434b3307e11e46e0f257a03157354da"
+          parts=d["briefing_refs"]["telegram_messages"]
+          assert [hashlib.sha256(m.encode()).hexdigest() for m in parts]==["d0a44cf8659bcb1f1263b365e2729f7066712e28b5a9243440f300fa63a3a189","13edb1ae0aeea98f3e7663ca6b8aea38f054d7218f2adf3192e9860f976b40d3","5a773e5cf9ba4f2340ee12b89a3c9106d539c995f46cbe617891e3deedd37581"]
+          token, chat=os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"]
+          assert token and chat
+          parts[0]="🔎 cipherX V3 재스캔 · "+parts[0]
+          def connection():
+              for wait in (0,2,4,8,15):
+                  time.sleep(wait)
+                  client=requests.Session()
+                  try:
+                      if client.get(sender._telegram_api(token,"getMe"),timeout=10,allow_redirects=False).json().get("ok") is True:
+                          return client
+                  except (requests.RequestException,ValueError):
+                      pass
+                  client.close()
+              raise RuntimeError("Telegram preflight unavailable")
+          content=parts[0].encode("utf-8")
+          name="cipherX_V3_market_2026-12-22.txt"
+          caption=("📈 cipherX V3 · 1/3 시장과 테마 원문 (미국 12월 22일)\n"
+                   "시장 혼조 · 상승 1,265개 / 하락 1,637개 / 보합 2개\n"
+                   "거래량 동반 강세 10개 · 최종 매수 검토 0개\n"
+                   "시세 검증 통과 2,904개 / 전체 3,090개\n"
+                   "별도 지수 브리핑은 기준일이 달라 제외했습니다.")
+          assert "상승 1,265 · 하락 1,637 · 보합 2" in parts[0] and "거래량 동반 강세 10개" in parts[2]
+          assert "최종 매수 검토 0개" in parts[1] and d["result_count"]==2904 and d["universe_count"]==3090
+          with connection() as session:
+              sender.requests.post=session.post
+              response=sender._daily_post(token,"sendDocument",{"chat_id":chat,"caption":caption},
+                        {"document":(name,content,"text/plain")})
+              doc=response.get("document",{})
+              assert doc.get("file_id") and doc.get("file_size")==len(content)
+              print("[DAILY] Telegram accepted 1/3 market report and summary bytes=",len(content))
+          PY
