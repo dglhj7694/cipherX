@@ -69,7 +69,16 @@ def replay(root, out):
             ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date"], header
         )), header[:5]
         by_symbol = {r["ticker"]: r["decision"] for r in rows}
-        assert {r[0]: r[1] for r in exported} == by_symbol
+        group, note = [next(i for i, field in enumerate(header) if field.endswith(f"({key})"))
+                       for key in ("candidate_group", "candidate_note")]
+        csv_rows = list(exported)
+        assert {r[0]: r[1] for r in csv_rows} == by_symbol
+        lists = {r[0]: (r[group], r[note]) for r in csv_rows if r[group]}
+        assert all(lists[t][0].startswith("매수 검토 · ") for t in tickers)
+        shown = [line[2:].split(" — ", 1) for line in messages[1].splitlines() if line.startswith("• ")]
+        assert len({t for t, _ in shown}) == len(shown)
+        assert all(reason and lists[t][1] == reason for t, reason in shown)
+        print("LISTS", len(lists), len(shown), Counter(group for group, _ in lists.values()))
     assert len(rows) == len(set(r["ticker"] for r in rows)) == digest["universe_count"]
     assert len(valid) == digest["result_count"] == len(rows) - digest["skip_count"]
     assert all(not price_error(r, day) for r in valid)
