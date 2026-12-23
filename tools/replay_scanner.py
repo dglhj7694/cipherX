@@ -41,6 +41,15 @@ def replay(root, out):
                  candidates=tickers, shown=sections["qbs_buy_now"], chars=len(summary),
                  conflicts=sorted(set(tickers) & risk))
     refs = digest["briefing_refs"]
+    messages = refs["telegram_messages"]
+    assert refs["expected_order"] == ["01_market", "02_setups", "03_risk", "csv"]
+    assert len(messages) == 3
+    for i, (key, text) in enumerate(zip(refs["expected_order"][:3], messages), 1):
+        assert f"{i}/3" in text and str(day) in text and len(text.encode("utf-16-le")) <= 8192
+        assert (out / f"telegram_{key}_{stamp}_combined_merged.txt").read_text(encoding="utf-8") == text
+    assert f"최종 매수 검토 {len(buys)}개" in messages[1]
+    assert all(f"• {symbol} " in messages[1] for symbol in tickers[:5])
+    stats["message_lengths"] = list(map(len, messages))
     info = read(out / "insights.json")
     perf = read(out / "performance.json")
     assert info == refs["insights"] and perf == refs["performance"]

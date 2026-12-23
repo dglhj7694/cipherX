@@ -50,6 +50,7 @@ def _participation(rows):
         "advancing_pct": round(sum(float(r["chg"]) > 0 for r in rows) * 100 / len(rows), 1),
         "above20_pct": round(sum(above) * 100 / len(above), 1) if above else None,
         "median_1d": _median(rows, "chg"), "median_5d": _median(rows, "chg_5d"),
+        "median_20d": _median(rows, "ret20_pct"),
         "median_volume": _median(rows, "volume_ratio_20"),
         "highs": sum(is_truthy(r.get("new_52w_high")) for r in rows),
     }
