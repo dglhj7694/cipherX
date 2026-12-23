@@ -69,8 +69,8 @@ class DailySessionTest(unittest.TestCase):
 
     @patch("telegram_pipeline.sender.requests.post")
     def test_single_summary_and_csv_or_visible_failure(self, post):
-        accepted = Mock(ok=True)
-        accepted.json.return_value = {"ok": True, "result": {"message_id": 88}}
+        accepted = Mock(ok=True, status_code=200)
+        accepted.json.return_value = {"ok": True, "result": {"message_id": 88, "document": {"file_id": "receipt", "file_size": 10}}}
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "stocks.csv"
             path.write_text("ticker\nABC")
@@ -85,6 +85,44 @@ class DailySessionTest(unittest.TestCase):
             self.assertEqual(post.call_count, 2)
             post.reset_mock(side_effect=True)
             post.return_value = Mock(ok=False, status_code=400)
+            post.return_value.json.return_value = {"ok": False, "error_code": 400}
             with self.assertRaisesRegex(RuntimeError, "rejected sendMessage"):
                 send_daily_once(*args)
             post.assert_called_once()
+
+    @patch("telegram_pipeline.sender.time.sleep")
+    @patch("telegram_pipeline.sender.requests.post")
+    def test_retry_only_the_rejected_attachment(self, post, sleep):
+        def response(status, **body):
+            r = Mock(ok=status == 200, status_code=status)
+            r.json.return_value = body
+            return r
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stocks.csv"
+            content = b"ticker\nABC"
+            path.write_bytes(content)
+            message = response(200, ok=True, result={"message_id": 1})
+            document = response(200, ok=True, result={
+                "message_id": 2, "document": {"file_id": "id", "file_size": len(content)}})
+            post.side_effect = [
+                message, requests.ConnectTimeout("secret"),
+                response(429, ok=False, parameters={"retry_after": 3}), document,
+            ]
+            args = ("token", "chat", "report", path, str(DAY))
+            send_daily_once(*args)
+            self.assertEqual([c.args[0].split("/")[-1] for c in post.call_args_list],
+                             ["sendMessage"] + ["sendDocument"] * 3)
+            for call in post.call_args_list[1:]:
+                self.assertEqual(call.kwargs["files"]["document"][1], content)
+                self.assertEqual(call.kwargs["timeout"], 300)
+            sleep.assert_called_with(3)
+            for bad in (message, response(200, ok=True, result={
+                    "message_id": 3, "document": {"file_id": "id", "file_size": 1}}),
+                    requests.ReadTimeout("secret")):
+                post.reset_mock()
+                post.side_effect = [message, bad]
+                with self.assertRaisesRegex(RuntimeError, "sendDocument delivery uncertain") as exc:
+                    send_daily_once(*args)
+                self.assertNotIn("secret", str(exc.exception))
+                self.assertEqual(post.call_count, 2)

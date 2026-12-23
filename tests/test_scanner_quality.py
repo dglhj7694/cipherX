@@ -7,7 +7,7 @@ import unittest
 import pandas as pd
 
 from scripts.daily_scan_and_notify import _sufficient_coverage
-from scripts.quote_retry import retry_cache_lock
+from scripts.quote_retry import MissingDailyClose, close_history, retry_cache_lock
 from unittest.mock import Mock, patch
 from scripts.market_clock import NY, in_window, last_close
 from scripts.realtime_premarket_scan import premarket_bars, verify_premarket_shards
@@ -28,6 +28,41 @@ class ScannerQualityTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 retry_cache_lock(fail)()
             self.assertEqual(fail.call_count, calls)
+
+    def test_only_missing_completed_close_is_reconstructed(self):
+        index = pd.DatetimeIndex(["2026-12-18", "2026-12-21"], tz=NY)
+        adjusted = pd.DataFrame({"Close": [10., float("nan")], "Volume": [100, 200]}, index=index)
+        raw = adjusted.assign(Open=10., High=12., Low=9., Dividends=0.)
+        raw["Adj Close"] = adjusted.Close
+        metadata = dict(symbol="ABC", currency="USD", regularMarketPrice=11.,
+                        regularMarketTime=datetime(2026, 12, 21, 16, 0, 2, tzinfo=NY),
+                        regularMarketDayHigh=12., regularMarketDayLow=9., regularMarketVolume=200)
+
+        def load(other=raw, **overrides):
+            quote = Mock(history_metadata={**metadata, **overrides})
+            quote.history.side_effect = [adjusted, other]
+            return close_history(quote, "ABC", "2y", DAY)
+
+        restored, source = load()
+        self.assertEqual(source, "regular_market_close")
+        self.assertEqual(restored.Close.tolist(), [10., 11.])
+        self.assertEqual(restored.iloc[-1]["Open"], 10.)
+        self.assertTrue(pd.isna(adjusted.Close.iloc[-1]))
+        quote = Mock()
+        quote.history.return_value = restored
+        self.assertEqual(close_history(quote, "ABC", "2y", DAY)[1], "daily")
+        quote.history.assert_called_once()
+        for mismatch in (dict(symbol="OTHER"), dict(currency="CAD"),
+                         dict(regularMarketPrice=13.), dict(regularMarketVolume=201),
+                         dict(regularMarketTime=datetime(2026, 12, 21, 15, 59, tzinfo=NY)),
+                         dict(regularMarketTime=datetime(2026, 12, 18, 16, 0, tzinfo=NY)),
+                         dict(regularMarketTime=datetime(2026, 12, 21, 17, 0, tzinfo=NY))):
+            with self.subTest(mismatch=mismatch), self.assertRaises(MissingDailyClose):
+                load(**mismatch)
+        for bad in (raw.assign(Dividends=1.), raw.assign(Close=10.1), raw.iloc[:-1],
+                    raw.assign(**{"Adj Close": [8., float("nan")]})):
+            with self.assertRaises(MissingDailyClose):
+                load(bad)
 
     def test_clock(self):
         self.assertFalse(in_window(datetime(2026, 12, 25, 10, tzinfo=NY), "early_session"))

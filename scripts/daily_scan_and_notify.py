@@ -24,7 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.quote_retry import retry_cache_lock
+from scripts.quote_retry import MissingDailyClose, close_history, retry_cache_lock
 from scripts.market_clock import in_window, last_close
 from telegram_pipeline.swing import SCORE_FIELDS, bar_features, rank_close
 from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health, report_context
@@ -297,6 +297,7 @@ SCAN_STATUS_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"key": "market_direction", "label": "가격방향"},
     {"key": "latest_bar_date", "label": "가격기준일"},
     {"key": "session_prev_close", "label": "전일종가"},
+    {"key": "close_source", "label": "종가출처"},
     {"key": "final_entry_eligible", "label": "진입심사통과"},
     {"group": "scan", "key": "scan_status", "label": "ScanStatus", "type": "text", "description": "Ticker scan outcome", "rule": "ok or skipped", "example": "ok"},
     {"group": "scan", "key": "scan_skip_reason", "label": "ScanSkipReason", "type": "text", "description": "Reason a ticker was kept as a skipped CSV row", "rule": "empty when scan_status=ok", "example": "missing_frame"},
@@ -1227,11 +1228,16 @@ def build_scan_universe(
 
 @retry_cache_lock
 def _compute_signal_frame(ticker: str, *, bias_mode: str, history_period: str = "2y") -> Any | None:
-    history = yf.Ticker(ticker).history(period=history_period, auto_adjust=True)
+    history, source = close_history(
+        yf.Ticker(ticker), ticker, history_period, _parse_iso_date(os.getenv("DAILY_MARKET_DATE"))
+    )
     if history is None or history.empty:
         return None
     indicator_frame = compute_indicators(history)
-    return detect_all_signals(indicator_frame, bias_mode=resolve_bias_mode(bias_mode))
+    frame = detect_all_signals(indicator_frame, bias_mode=resolve_bias_mode(bias_mode))
+    if frame is not None:
+        frame.attrs["close_source"] = source
+    return frame
 
 
 def _sufficient_coverage(valid: int, total: int) -> bool:
@@ -1389,6 +1395,8 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
 
     try:
         frame = _compute_signal_frame(ticker, bias_mode=bias_mode, history_period=history_period)
+    except MissingDailyClose as exc:
+        return {"ok": False, "ticker": ticker, "skip_reason": "missing_close", "detail": str(exc)}
     except Exception as exc:
         return {"ok": False, "ticker": ticker, "skip_reason": "compute_error", "detail": str(exc)[:220]}
 
@@ -1669,6 +1677,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
             "hull_turn_bear_recent": bool(detected_payload.get("hull_turn_bear_recent", False)),
             "hull_turn_bear_last_date": str(detected_payload.get("hull_turn_bear_last_date", "없음")),
             "latest_bar_date": str(latest_bar_date or "없음"),
+            "close_source": frame.attrs.get("close_source", "daily"),
             "new_52w_high": bool(latest.get("New_52W_High", False)),
             "new_52w_closing_high": bool(latest.get("New_52W_Closing_High", False)),
             "detected_combo_count": int(detected_payload.get("detected_combo_count", 0) or 0),

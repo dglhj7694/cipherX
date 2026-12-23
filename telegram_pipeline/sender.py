@@ -137,21 +137,67 @@ def send_telegram_document(token: str, chat_id: str, file_path: Path, caption: s
     if not success:
         print(f"[ERROR] Failed to send Telegram document {file_path.name} after 3 attempts. Last error: {last_error}")
 
+
+def _daily_post(token: str, method: str, data: dict, files=None) -> dict:
+    """Retry only a failed connection setup or explicit rate-limit rejection."""
+    for attempt in range(1, 4):
+        started = time.monotonic()
+        print(f"[DAILY] {method} attempt={attempt}", flush=True)
+        try:
+            response = requests.post(
+                _telegram_api(token, method), data=data, files=files,
+                timeout=300 if files else 60, allow_redirects=False,
+            )
+            payload = response.json()
+        except requests.ConnectTimeout:
+            if attempt == 3:
+                raise RuntimeError(f"{method} connection timed out before sending") from None
+            time.sleep(attempt * 2)
+            continue
+        except (requests.RequestException, ValueError) as exc:
+            # Do not print the exception text, which may contain the bot URL.
+            raise RuntimeError(
+                f"{method} delivery uncertain ({type(exc).__name__}, "
+                f"{time.monotonic() - started:.1f}s). Check Telegram before retry."
+            ) from None
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"{method} delivery uncertain (unexpected response)")
+        if response.status_code == 429 and payload.get("ok") is False and attempt < 3:
+            delay = (payload.get("parameters") or {}).get("retry_after")
+            if isinstance(delay, int) and 1 <= delay <= 120:
+                time.sleep(delay)
+                continue
+        if payload.get("ok") is False:
+            raise RuntimeError(f"Telegram rejected {method}, HTTP {response.status_code}")
+        receipt = payload.get("result")
+        if not (response.ok and payload.get("ok") is True and isinstance(receipt, dict)
+                and receipt.get("message_id")):
+            raise RuntimeError(f"{method} delivery uncertain (missing receipt, HTTP {response.status_code})")
+        return receipt
+    raise RuntimeError(f"{method} retries exhausted")
+
+
+def send_daily_csv(token: str, chat_id: str, csv_path: Path, market_date: str) -> None:
+    """Deliver only the original attachment, including for confirmed missing files."""
+    content = csv_path.read_bytes()
+    if not content or not token or not chat_id:
+        raise ValueError("Missing daily CSV or Telegram configuration")
+    # Immutable bytes allow another complete upload after a rejected request.
+    receipt = _daily_post(
+        token, "sendDocument",
+        {"chat_id": chat_id, "caption": f"미국 {market_date} 장마감 통합 CSV"},
+        {"document": (csv_path.name, content, "text/csv")},
+    )
+    document = receipt.get("document") or {}
+    if not document.get("file_id") or document.get("file_size", len(content)) != len(content):
+        raise RuntimeError("sendDocument delivery uncertain (missing or inconsistent document receipt)")
+    print(f"[DAILY] Telegram accepted sendDocument bytes={len(content)}", flush=True)
+
+
 def send_daily_once(token: str, chat_id: str, text: str, csv_path: Path, market_date: str) -> None:
     """An ambiguous Telegram timeout must not trigger a blind duplicate POST."""
     if not text.strip() or len(text.encode("utf-16-le")) > 8192 or csv_path.stat().st_size == 0:
         raise ValueError("Invalid daily summary or CSV")
-    with csv_path.open("rb") as document:
-        for method, data, files in (
-            ("sendMessage", {"chat_id": chat_id, "text": text}, None),
-            ("sendDocument", {"chat_id": chat_id, "caption": f"미국 {market_date} 장마감 통합 CSV"},
-             {"document": (csv_path.name, document, "text/csv")}),
-        ):
-            try:
-                response = requests.post(_telegram_api(token, method), data=data, files=files, timeout=60)
-                payload = response.json()
-            except (requests.RequestException, ValueError):
-                raise RuntimeError(f"{method} delivery uncertain. Check Telegram before retry.") from None
-            if not (response.ok and payload.get("ok") and payload.get("result", {}).get("message_id")):
-                raise RuntimeError(f"Telegram rejected {method}, HTTP {response.status_code}")
-            print(f"[DAILY] Telegram accepted {method}")
+    _daily_post(token, "sendMessage", {"chat_id": chat_id, "text": text})
+    print("[DAILY] Telegram accepted sendMessage", flush=True)
+    send_daily_csv(token, chat_id, csv_path, market_date)
