@@ -1,10 +1,8 @@
-name: Daily Scan Notify
+name: V3 requested close scan and Telegram delivery
 
 on:
-  schedule:
-    - cron: "15 16 * * 1-5"
-      timezone: "America/New_York"
-  workflow_dispatch:
+  push:
+    branches: ['ops/v3-close-20261222-b430d18']
 
 permissions:
   contents: read
@@ -15,6 +13,7 @@ concurrency:
 
 jobs:
   market_session:
+    if: github.event.before == 'b430d181c4ca4f2a140144d38397d910799a1173' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -29,9 +28,19 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install 'pandas-market-calendars>=5,<6' tzdata requests
       - id: clock
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python -m scripts.daily_session
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import datetime
+          from scripts.market_clock import NY, last_close
+          day = last_close(datetime.now(NY))
+          if str(day) != "2026-12-22":
+              raise SystemExit("Market date mismatch")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"market_date={day}", file=f)
+              print("run=true", file=f)
+          print("Requested V3 session", day)
+          PY
 
   market_briefing:
     needs: market_session
@@ -172,7 +181,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - market_session
-      - merge_and_notify
     if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     timeout-minutes: 90
     strategy:
@@ -269,7 +277,7 @@ jobs:
   combine_and_notify:
     name: combine-and-notify
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs:
@@ -279,12 +287,6 @@ jobs:
       - market_briefing
     if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      DIGEST_PUBLISH_TOKEN: ${{ secrets.DIGEST_PUBLISH_TOKEN || github.token }}
-      DIGEST_PUBLISH_REPO: ${{ github.repository }}
-      DIGEST_PUBLISH_BRANCH: telegram-digest
-      DIGEST_PUBLISH_PATH: post_close
       PYTHONPATH: ${{ github.workspace }}
       DAILY_MARKET_DATE: ${{ needs.market_session.outputs.market_date }}
       RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -321,7 +323,7 @@ jobs:
           name: market-briefing-${{ github.run_id }}
           path: artifacts/daily_scan_combined/briefing
 
-      - name: Combine universes, publish digest, and notify
+      - name: Combine and validate V3 without changing the published close
         env:
           DAILY_BRIEFING_DIR: artifacts/daily_scan_combined/briefing
         run: |
@@ -330,7 +332,53 @@ jobs:
             --combine-final-dirs \
               artifacts/daily_scan_combined/default \
               artifacts/daily_scan_combined/russell2000 \
-            --run-stamp "$RUN_STAMP"
+            --run-stamp "$RUN_STAMP" --skip-telegram --skip-digest-publish
+
+      - name: Check session and send the requested V3 report once
+        if: success() && github.run_attempt == 1
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import csv, json, os
+          from pathlib import Path
+          from collections import Counter
+          from telegram_pipeline.sender import send_daily_once
+          directory = Path("artifacts/daily_scan_combined/final")
+          stamp = os.environ["RUN_STAMP"]
+          day = os.environ["DAILY_MARKET_DATE"]
+          digest = json.loads((directory / "telegram_digest/post_close/latest.json").read_text())
+          refs = digest["briefing_refs"]
+          assert digest["market_date"] == day == "2026-12-22" and digest["run_stamp"] == stamp
+          assert refs["combined_universe"] and set(refs["universe_profiles"]) == {"default", "russell2000"}
+          assert refs["insights"]["score_version"] == "swing-v3"
+          path = directory / f"scanner_full_{stamp}_combined_merged.csv"
+          with path.open(encoding="utf-8-sig", newline="") as f:
+              rows = csv.reader(f)
+              header = next(rows)
+              def col(key):
+                  return next(i for i,h in enumerate(header) if h.endswith(f"({key})"))
+              date, score, hma, group = map(col, ("latest_bar_date", "score_version", "hma21_delta_pct", "candidate_group"))
+              seen, counts, groups = set(), Counter(), Counter()
+              evaluated = 0
+              for row in rows:
+                  assert row[0] and row[0] not in seen
+                  seen.add(row[0])
+                  counts[row[1]] += 1
+                  if row[1] != "NO_DATA":
+                      assert row[date] == day and row[score] == "swing-v3"
+                      evaluated += bool(row[hma].strip())
+                  if row[group]:
+                      groups[row[group]] += 1
+          assert len(seen) == digest["universe_count"] and len(seen) - counts["NO_DATA"] == digest["result_count"]
+          assert evaluated > 0 and path.stat().st_size > 0
+          parts = refs["telegram_messages"]
+          assert len(parts) == 3 and all(day in m and f"{i}/3" in m for i,m in enumerate(parts, 1))
+          print("Verified", stamp, day, "total", len(seen), "HMA21", evaluated, dict(counts), dict(groups), flush=True)
+          parts[0] = "🔎 cipherX V3 재스캔 · " + parts[0]
+          send_daily_once(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], parts, path, day)
+          PY
 
       - name: Upload combined artifacts
         if: always()
