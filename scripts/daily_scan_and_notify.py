@@ -31,6 +31,7 @@ from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health
 from telegram_pipeline.outcomes import track
 from telegram_pipeline.publisher import previous_close
 from telegram_pipeline.daily_report import daily_summary
+from telegram_pipeline.daily_messages import daily_messages, MESSAGE_KEYS
 from telegram_pipeline.sender import send_daily_once
 from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
@@ -298,6 +299,8 @@ SCAN_STATUS_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"key": "latest_bar_date", "label": "가격기준일"},
     {"key": "session_prev_close", "label": "전일종가"},
     {"key": "close_source", "label": "종가출처"},
+    {"key": "macd_cross", "label": "MACD당일교차"},
+    {"key": "dmi_cross", "label": "DMI당일교차"},
     {"key": "final_entry_eligible", "label": "진입심사통과"},
     {"group": "scan", "key": "scan_status", "label": "ScanStatus", "type": "text", "description": "Ticker scan outcome", "rule": "ok or skipped", "example": "ok"},
     {"group": "scan", "key": "scan_skip_reason", "label": "ScanSkipReason", "type": "text", "description": "Reason a ticker was kept as a skipped CSV row", "rule": "empty when scan_status=ok", "example": "missing_frame"},
@@ -1388,6 +1391,14 @@ def _build_skipped_scan_row(
     return row
 
 
+def _cross_direction(frame, up, down):
+    if up not in frame or down not in frame:
+        return None
+    bull = _recent_frame_flag(frame, up, window=1)
+    bear = _recent_frame_flag(frame, down, window=1)
+    return "상향" if bull and not bear else "하향" if bear and not bull else "없음"
+
+
 def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, history_period: str = "2y") -> dict[str, Any]:
     ticker = str(ticker or "").strip().upper()
     if not ticker:
@@ -1678,6 +1689,8 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
             "hull_turn_bear_last_date": str(detected_payload.get("hull_turn_bear_last_date", "없음")),
             "latest_bar_date": str(latest_bar_date or "없음"),
             "close_source": frame.attrs.get("close_source", "daily"),
+            "macd_cross": _cross_direction(frame, "MACD_Cross_Buy", "MACD_Cross_Sell"),
+            "dmi_cross": _cross_direction(frame, "DMI_Cross_Bull", "DMI_Cross_Bear"),
             "new_52w_high": bool(latest.get("New_52W_High", False)),
             "new_52w_closing_high": bool(latest.get("New_52W_Closing_High", False)),
             "detected_combo_count": int(detected_payload.get("detected_combo_count", 0) or 0),
@@ -3492,6 +3505,7 @@ def _send_telegram_if_enabled(
     scan_label: str,
     run_at_kst: datetime,
     message_texts: Iterable[str] | None = None,
+    daily_date: date | None = None,
 ) -> None:
     """Telegram 전송 공통 로직."""
     if args.dry_run or args.skip_telegram:
@@ -3504,8 +3518,8 @@ def _send_telegram_if_enabled(
         raise RuntimeError("TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID must be set")
 
     text_messages = [str(text or "") for text in (message_texts or []) if str(text or "").strip()]
-    if text_messages and os.getenv("DAILY_MARKET_DATE"):
-        send_daily_once(token, chat_id, summary_text, csv_path, os.environ["DAILY_MARKET_DATE"])
+    if daily_date is not None:
+        send_daily_once(token, chat_id, text_messages, csv_path, daily_date.isoformat())
         return
     if text_messages:
         print(f"[SCAN] Sending Telegram digest messages: {len(text_messages)}")
@@ -3572,8 +3586,13 @@ def _build_post_close_digest_bundle(
         summary_text += "\n\n" + context
     if combined:
         summary_text = daily_summary(summary_text, market_date, rows, refs, os.getenv("DAILY_BRIEFING_DIR"))
-        refs.update(mode="daily_summary", expected_order=["daily_summary", "csv"], job="combine_and_notify")
-    message_texts = [summary_text]
+        message_texts = daily_messages(market_date, rows, refs, os.getenv("DAILY_BRIEFING_DIR"))
+        refs.update(mode="daily_three", expected_order=[*MESSAGE_KEYS, "csv"], job="combine_and_notify",
+                    telegram_messages=message_texts)
+        for key, message in zip(MESSAGE_KEYS, message_texts, strict=True):
+            (out_dir / f"telegram_{key}_{run_label}.txt").write_text(message, encoding="utf-8")
+    else:
+        message_texts = [summary_text]
     digest.briefing_refs["decision_summary"] = summary_text
     summary_path = out_dir / f"trend_turn_summary_{run_label}.txt"
     summary_path.write_text(summary_text, encoding="utf-8")
@@ -3966,6 +3985,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
         scan_label=POST_CLOSE_COMBINED_SCAN_LABEL,
         run_at_kst=run_at_kst,
         message_texts=message_texts,
+        daily_date=latest_session_date,
     )
     return 0
 

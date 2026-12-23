@@ -1,4 +1,4 @@
-"""One close summary for Telegram and the dashboard. No live quotes here."""
+"""Shared session checks and compact dashboard summary. No live quotes here."""
 from datetime import timedelta
 from pathlib import Path
 
@@ -7,7 +7,7 @@ from .decisions import number
 from .rankers import is_truthy
 
 
-def market_lines(directory, day):
+def market_lines(directory, day, *, detailed=False):
     missing = "시장 지표 미확인 · 종목 분석만 제공"
     if not directory:
         return missing
@@ -21,17 +21,22 @@ def market_lines(directory, day):
     if f"- 기준 세션: {day:%Y.%m.%d} 미국장 마감" not in lines:
         return missing
     fields = ("- NASDAQ100", "- S&P500", "- DOW", "- RUSSELL2000", "- VIX", "- 10Y", "- DXY")
+    if detailed:
+        fields += ("- USD/KRW", "- WTI:", "- Relative Strength:", "- 강한 섹터:", "- 약한 섹터:")
     values = [line[2:100] for line in lines if line.startswith(fields)]
-    return "\n".join(values[:7]) or missing
+    return "\n".join(values[:len(fields)]) or missing
 
 
-def changes(day, rows, history):
+def changes(day, rows, history, *, version=None):
     previous = sessions(day - timedelta(days=1))[-1][1].date().isoformat()
-    if previous not in history:
+    if previous not in history or str(day) not in history:
         return ""
     old = history[previous]
     new = history.get(str(day), [])
-    if len({p.get("score_version", "legacy") for p in old + new}) > 1:
+    versions = {p.get("score_version", "legacy") for p in old + new}
+    if version:
+        versions.add(version)
+    if len(versions) > 1:
         return "이전 거래일과 모형이 달라 후보 변동 비교를 생략합니다."
     before = {p["ticker"]: i for i, p in enumerate(old, 1)}
     after = {p["ticker"]: i for i, p in enumerate(new, 1)}
@@ -58,7 +63,7 @@ def daily_summary(base, day, rows, refs, directory):
     danger.sort(key=lambda r: (r["chg"], r["ticker"]))
     performance = refs.get("performance", {})
     extra = []
-    delta = changes(day, rows, performance.get("days", {}))
+    delta = changes(day, rows, performance.get("days", {}), version=refs.get("insights", {}).get("score_version"))
     if delta:
         extra.append(delta)
     for name, tickers in (("눌림목 대기", pullback), ("고점 부근 변동성·거래량 축소", tight)):

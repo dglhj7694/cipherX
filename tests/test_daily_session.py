@@ -67,22 +67,24 @@ class DailySessionTest(unittest.TestCase):
         self.assertIn("신규 · C", delta)
         self.assertIn("A(진입 대기)", delta)
 
+    @patch("telegram_pipeline.sender.time.sleep")
     @patch("telegram_pipeline.sender.requests.post")
-    def test_single_summary_and_csv_or_visible_failure(self, post):
+    def test_three_messages_and_csv_or_visible_failure(self, post, sleep):
         accepted = Mock(ok=True, status_code=200)
         accepted.json.return_value = {"ok": True, "result": {"message_id": 88, "document": {"file_id": "receipt", "file_size": 10}}}
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "stocks.csv"
             path.write_text("ticker\nABC")
-            args = ("token", "chat", "report", path, str(DAY))
+            args = ("token", "chat", ["market", "setups", "risk"], path, str(DAY))
             post.return_value = accepted
             send_daily_once(*args)
-            self.assertEqual([c.args[0].split("/")[-1] for c in post.call_args_list], ["sendMessage", "sendDocument"])
+            self.assertEqual([c.args[0].split("/")[-1] for c in post.call_args_list], ["sendMessage"] * 3 + ["sendDocument"])
+            self.assertEqual([c.kwargs["data"]["text"] for c in post.call_args_list[:3]], args[2])
             post.reset_mock()
-            post.side_effect = [accepted, requests.Timeout("do not log token")]
+            post.side_effect = [accepted] * 3 + [requests.Timeout("do not log token")]
             with self.assertRaisesRegex(RuntimeError, "sendDocument delivery uncertain"):
                 send_daily_once(*args)
-            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_count, 4)
             post.reset_mock(side_effect=True)
             post.return_value = Mock(ok=False, status_code=400)
             post.return_value.json.return_value = {"ok": False, "error_code": 400}
@@ -106,14 +108,14 @@ class DailySessionTest(unittest.TestCase):
             document = response(200, ok=True, result={
                 "message_id": 2, "document": {"file_id": "id", "file_size": len(content)}})
             post.side_effect = [
-                message, requests.ConnectTimeout("secret"),
+                message, message, message, requests.ConnectTimeout("secret"),
                 response(429, ok=False, parameters={"retry_after": 3}), document,
             ]
-            args = ("token", "chat", "report", path, str(DAY))
+            args = ("token", "chat", ["market", "setups", "risk"], path, str(DAY))
             send_daily_once(*args)
             self.assertEqual([c.args[0].split("/")[-1] for c in post.call_args_list],
-                             ["sendMessage"] + ["sendDocument"] * 3)
-            for call in post.call_args_list[1:]:
+                             ["sendMessage"] * 3 + ["sendDocument"] * 3)
+            for call in post.call_args_list[3:]:
                 self.assertEqual(call.kwargs["files"]["document"][1], content)
                 self.assertEqual(call.kwargs["timeout"], 300)
             sleep.assert_called_with(3)
@@ -121,8 +123,8 @@ class DailySessionTest(unittest.TestCase):
                     "message_id": 3, "document": {"file_id": "id", "file_size": 1}}),
                     requests.ReadTimeout("secret")):
                 post.reset_mock()
-                post.side_effect = [message, bad]
+                post.side_effect = [message] * 3 + [bad]
                 with self.assertRaisesRegex(RuntimeError, "sendDocument delivery uncertain") as exc:
                     send_daily_once(*args)
                 self.assertNotIn("secret", str(exc.exception))
-                self.assertEqual(post.call_count, 2)
+                self.assertEqual(post.call_count, 4)
