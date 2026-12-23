@@ -1,0 +1,25 @@
+name: Verify close data without publication
+on:
+  push:
+    branches: ['quality/metabars-51211861911']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q yfinance
+      - run: |
+          python -u - <<'PY'
+          import yfinance as yf
+          for symbol in "AADX AVNW CENT DMAC FRBA IMMR MITK OMDA REA TARA WOOF MP".split():
+              t=yf.Ticker(symbol)
+              data=t.history(period='2y',auto_adjust=False)
+              m=t.history_metadata
+              k=['regularMarketTime','regularMarketPrice','regularMarketDayHigh','regularMarketDayLow','regularMarketVolume','currency','symbol','instrumentType']
+              print("META",symbol,[str(m.get(key)) for key in k],data.iloc[-1].tolist())
+          PY
