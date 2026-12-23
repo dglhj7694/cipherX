@@ -1,0 +1,27 @@
+name: Check missing closing bars
+on:
+  push:
+    branches: ['quality/close-price-check-51211861911']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q yfinance
+      - run: |
+          python -u - <<'PY'
+          import yfinance as yf
+          print("version", yf.__version__)
+          for symbol in "AADX AVNW CENT DMAC FRBA IMMR MITK OMDA REA TARA WOOF MP".split():
+              for mode, params in [('adjusted',dict(period='2y',auto_adjust=True)),('range',dict(start='2024-12-23',end='2026-12-23',auto_adjust=True)),('raw',dict(period='5d',auto_adjust=False))]:
+                  try:
+                      bars=yf.Ticker(symbol).history(**params,timeout=10)
+                      print("PROBE",symbol,mode,str(bars.index[-1])[:10],bars.Close.iloc[-2:].tolist(),bars.iloc[-1].get('Adj Close'),bars.Volume.iloc[-1])
+                  except Exception as exc:
+                      print("PROBE",symbol,mode,type(exc).__name__)
+          PY
