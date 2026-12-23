@@ -2,8 +2,20 @@ name: Daily Scan Notify
 
 on:
   schedule:
+    # Primary close and two recovery slots. The session guard and shared
+    # concurrency group prevent re-publishing an already completed session.
     - cron: "15 16 * * 1-5"
       timezone: "America/New_York"
+    - cron: "17 17 * * 1-5"
+      timezone: "America/New_York"
+    - cron: "17 18 * * 1-5"
+      timezone: "America/New_York"
+  # External watchdog creates a dated recovery branch only when no run is active.
+  push:
+    branches:
+      - 'ops/close-fallback-*'
+    paths:
+      - '.github/close-fallback-trigger.txt'
   workflow_dispatch:
 
 permissions:

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from scripts.daily_session import daily_target, should_run
+from scripts.daily_session import daily_target, fallback_target, should_run
 from scripts.market_clock import NY
 from telegram_pipeline.daily_report import changes, market_lines, daily_summary
 from telegram_pipeline.publisher import previous_close
@@ -31,6 +31,18 @@ class DailySessionTest(unittest.TestCase):
         self.assertEqual(daily_target(datetime(2026, 12, 19, 2, tzinfo=NY)), date(2026, 12, 18))
         self.assertEqual(daily_target(datetime(2026, 11, 27, 16, 15, tzinfo=NY)), date(2026, 11, 27))
         self.assertEqual(daily_target(datetime(2026, 12, 26, 1, tzinfo=NY), manual=True), date(2026, 12, 24))
+
+    def test_recovery_slots_and_external_trigger(self):
+        for hour, minute in ((17, 17), (18, 17)):
+            at = datetime(2026, 12, 22, hour, minute, tzinfo=NY)
+            self.assertEqual(daily_target(at), DAY)
+        branch = "ops/close-fallback-2026-12-22"
+        self.assertEqual(fallback_target(DAY, branch, "2026-12-22\n"), DAY)
+        self.assertIsNone(fallback_target(DAY, branch, ""))
+        self.assertIsNone(fallback_target(DAY, branch, "2026-12-21"))
+        self.assertIsNone(fallback_target(DAY, "main", str(DAY)))
+        self.assertIsNone(fallback_target(DAY, "ops/close-fallback-2026-12-21", str(DAY)))
+        self.assertIsNone(fallback_target(None, branch, str(DAY)))
 
     def test_duplicate_guard(self):
         snapshot = dict(market_date=str(DAY), briefing_refs=dict(combined_universe=True))
