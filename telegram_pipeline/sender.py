@@ -136,3 +136,22 @@ def send_telegram_document(token: str, chat_id: str, file_path: Path, caption: s
             time.sleep(2)
     if not success:
         print(f"[ERROR] Failed to send Telegram document {file_path.name} after 3 attempts. Last error: {last_error}")
+
+def send_daily_once(token: str, chat_id: str, text: str, csv_path: Path, market_date: str) -> None:
+    """An ambiguous Telegram timeout must not trigger a blind duplicate POST."""
+    if not text.strip() or len(text.encode("utf-16-le")) > 8192 or csv_path.stat().st_size == 0:
+        raise ValueError("Invalid daily summary or CSV")
+    with csv_path.open("rb") as document:
+        for method, data, files in (
+            ("sendMessage", {"chat_id": chat_id, "text": text}, None),
+            ("sendDocument", {"chat_id": chat_id, "caption": f"미국 {market_date} 장마감 통합 CSV"},
+             {"document": (csv_path.name, document, "text/csv")}),
+        ):
+            try:
+                response = requests.post(_telegram_api(token, method), data=data, files=files, timeout=60)
+                payload = response.json()
+            except (requests.RequestException, ValueError):
+                raise RuntimeError(f"{method} delivery uncertain. Check Telegram before retry.") from None
+            if not (response.ok and payload.get("ok") and payload.get("result", {}).get("message_id")):
+                raise RuntimeError(f"Telegram rejected {method}, HTTP {response.status_code}")
+            print(f"[DAILY] Telegram accepted {method}")

@@ -1,0 +1,90 @@
+from datetime import date, datetime, timezone
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+import requests
+
+from scripts.daily_session import daily_target, should_run
+from scripts.market_clock import NY
+from telegram_pipeline.daily_report import changes, market_lines, daily_summary
+from telegram_pipeline.publisher import previous_close
+from telegram_pipeline.sender import send_daily_once
+
+DAY = date(2026, 12, 22)
+
+
+class DailySessionTest(unittest.TestCase):
+    def test_summer_winter_and_late_schedule(self):
+        for month, utc in [(7, 20), (12, 21)]:
+            for minute in (14, 15):
+                at = datetime(2026, month, 22, utc, minute, tzinfo=timezone.utc)
+                self.assertEqual(daily_target(at), at.date() if minute == 15 else None)
+        self.assertEqual(daily_target(datetime(2026, 12, 23, 9, 29, tzinfo=NY)), DAY)
+        self.assertIsNone(daily_target(datetime(2026, 12, 23, 9, 30, tzinfo=NY)))
+
+    def test_holidays_weekend_and_manual(self):
+        self.assertIsNone(daily_target(datetime(2026, 12, 25, 16, 15, tzinfo=NY)))
+        self.assertIsNone(daily_target(datetime(2026, 12, 26, 1, tzinfo=NY)))
+        self.assertEqual(daily_target(datetime(2026, 12, 19, 2, tzinfo=NY)), date(2026, 12, 18))
+        self.assertEqual(daily_target(datetime(2026, 11, 27, 16, 15, tzinfo=NY)), date(2026, 11, 27))
+        self.assertEqual(daily_target(datetime(2026, 12, 26, 1, tzinfo=NY), manual=True), date(2026, 12, 24))
+
+    def test_duplicate_guard(self):
+        snapshot = dict(market_date=str(DAY), briefing_refs=dict(combined_universe=True))
+        self.assertFalse(should_run(DAY, snapshot))
+        self.assertTrue(should_run(DAY, None))
+        self.assertTrue(should_run(DAY, dict(snapshot, market_date="2026-12-21")))
+        with self.assertRaises(RuntimeError):
+            should_run(DAY, dict(snapshot, market_date="2026-12-23"))
+        with self.assertRaises(RuntimeError):
+            should_run(DAY, dict(snapshot, briefing_refs={}))
+        with patch.dict(os.environ, DAILY_MARKET_DATE=str(DAY)), patch(
+            "telegram_pipeline.publisher.latest_snapshot", return_value=(snapshot, "blob")
+        ), self.assertRaisesRegex(RuntimeError, "duplicate"):
+            previous_close(DAY)
+
+    def test_overview_is_session_bound_and_optional(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "market_daily_briefing_core_1.txt"
+            path.write_text("- 기준 세션: 2026.12.22 미국장 마감\n- S&P500 (SPY): 500\n- BTC: 10", encoding="utf8")
+            self.assertNotIn("SPY", market_lines(tmp, date(2026, 12, 21)))
+            self.assertEqual(market_lines(tmp, DAY), "S&P500 (SPY): 500")
+            self.assertIn("SPY", daily_summary("title\nbody", DAY, [], {}, tmp))
+            self.assertLessEqual(len(daily_summary("X\n"+"Z"*3470, DAY, [], {}, tmp)), 3500)
+        self.assertIn("미확인", market_lines(None, DAY))
+
+    def test_candidate_changes_exclude_missing_days(self):
+        def cohort(tickers):
+            return [{"ticker": t, "score_version": "v2"} for t in tickers]
+        history = {str(DAY): cohort(["B", "C"])}
+        self.assertEqual(changes(DAY, [], history), "")
+        history["2026-12-21"] = cohort(["A", "B"])
+        delta = changes(DAY, [{"ticker": "A", "decision_reason": "진입 대기"}], history)
+        self.assertIn("B 2→1", delta)
+        self.assertIn("신규 · C", delta)
+        self.assertIn("A(진입 대기)", delta)
+
+    @patch("telegram_pipeline.sender.requests.post")
+    def test_single_summary_and_csv_or_visible_failure(self, post):
+        accepted = Mock(ok=True)
+        accepted.json.return_value = {"ok": True, "result": {"message_id": 88}}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stocks.csv"
+            path.write_text("ticker\nABC")
+            args = ("token", "chat", "report", path, str(DAY))
+            post.return_value = accepted
+            send_daily_once(*args)
+            self.assertEqual([c.args[0].split("/")[-1] for c in post.call_args_list], ["sendMessage", "sendDocument"])
+            post.reset_mock()
+            post.side_effect = [accepted, requests.Timeout("do not log token")]
+            with self.assertRaisesRegex(RuntimeError, "sendDocument delivery uncertain"):
+                send_daily_once(*args)
+            self.assertEqual(post.call_count, 2)
+            post.reset_mock(side_effect=True)
+            post.return_value = Mock(ok=False, status_code=400)
+            with self.assertRaisesRegex(RuntimeError, "rejected sendMessage"):
+                send_daily_once(*args)
+            post.assert_called_once()

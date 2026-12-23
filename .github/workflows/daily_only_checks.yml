@@ -1,0 +1,78 @@
+name: Daily-only verification
+on:
+  push:
+    branches: ['quality/daily-only-20261223']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -q 'pandas-market-calendars>=5,<6' tzdata requests
+      - name: Session and real duplicate check, read only
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -m scripts.daily_session
+          python - <<'PY'
+          from datetime import date
+          from scripts.daily_session import should_run, latest_snapshot
+          snap, sha = latest_snapshot()
+          assert sha and not should_run(date.fromisoformat(snap['market_date']),snap)
+          print("DUPLICATE skipped",snap['market_date'])
+          PY
+      - run: python -m pip install -q -r requirements.txt pytest
+      - name: Tests
+        run: |
+          python -m pytest tests --ignore=tests/manual -q --tb=short --disable-warnings >/tmp/tests.log 2>&1 || { tail -80 /tmp/tests.log; exit 1; }
+          tail -3 /tmp/tests.log
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50994690608
+          pattern: 'daily-scan-*final-50994690608'
+          path: /tmp/replay
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50994690608
+          name: market-briefing-50994690608
+          path: /tmp/brief
+      - name: Offline combined replay without publishing or sending
+        if: ${{ !cancelled() }}
+        env:
+          DAILY_BRIEFING_DIR: /tmp/brief
+        run: |
+          python -m tools.replay_scanner /tmp/replay /tmp/verified
+          cp /tmp/verified/telegram_digest/post_close/latest.json /tmp/verified/
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          refs=json.load(open('/tmp/verified/latest.json'))['briefing_refs']
+          msg=refs['decision_summary']
+          assert 'SPY' in msg and 'QQQ' in msg and '시장 폭' in msg
+          assert '위험 경고' in msg and refs['mode']=='daily_summary'
+          assert msg==next(Path('/tmp/verified').glob('trend_turn_summary*')).read_text()
+          print("COMBINED",len(msg),refs['expected_order'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: daily-only
+          path: |
+            /tmp/tests.log
+            /tmp/verified/latest.json
+            /tmp/verified/*.csv
+            /tmp/verified/trend_turn_summary*
+            /tmp/verified/verification.json
