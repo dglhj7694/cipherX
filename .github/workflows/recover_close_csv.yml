@@ -1,0 +1,45 @@
+name: Verify and recover missing close CSV
+on:
+  push:
+    branches: ['ops/recover-csv-51211861911-v2']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover:
+    if: github.event.before == 'd2a1744dc08dd11763bdb916f8a8b0b665f2965f' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -q -r requirements.txt pytest
+      - run: python -m pytest tests --ignore=tests/manual -q --tb=short
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-scan-combined-final-51211861911
+          path: saved
+          run-id: '51211861911'
+          github-token: ${{ github.token }}
+      - name: Verify exact original and send document only
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -u - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          from telegram_pipeline.sender import send_daily_csv
+          path = Path("saved/scanner_full_51211861911-1_combined_merged.csv")
+          snapshot = json.loads(Path("saved/telegram_digest/post_close/latest.json").read_text())
+          if snapshot["market_date"] != "2026-12-22" or snapshot["run_stamp"] != "51211861911-1":
+              raise SystemExit("Wrong trading session or run")
+          if hashlib.sha256(path.read_bytes()).hexdigest() != "b6d6f455e3e69b5bd888bacd7af0047ff0c9268111ab7d43d2a7ab7b9b611ba9":
+              raise SystemExit("Unexpected CSV")
+          send_daily_csv(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], path, snapshot["market_date"])
+          PY
