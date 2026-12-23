@@ -31,7 +31,7 @@ from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health
 from telegram_pipeline.outcomes import track
 from telegram_pipeline.publisher import previous_close
 from telegram_pipeline.daily_report import daily_summary
-from telegram_pipeline.daily_messages import daily_messages, MESSAGE_KEYS
+from telegram_pipeline.daily_messages import candidate_fields, daily_messages, MESSAGE_KEYS
 from telegram_pipeline.sender import send_daily_once
 from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
@@ -3628,6 +3628,9 @@ def _post_close_extra_field_specs(*, include_combined_source: bool = False) -> l
     specs.extend(dict(spec) for spec in POST_CLOSE_TECHNICAL_BUY_FIELD_SPECS)
     specs.extend(dict(spec) for spec in POST_CLOSE_STARTUP9_FIELD_SPECS)
     specs.extend(dict(spec) for spec in POST_CLOSE_SCAN_TAXONOMY_FIELD_SPECS)
+    if include_combined_source:
+        specs.extend([{"key": "candidate_group", "label": "후보유형"},
+                      {"key": "candidate_note", "label": "한줄이유"}])
     return specs
 
 
@@ -3879,6 +3882,8 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     csv_row_count = len(csv_rows)
 
     insights = enrich_close(csv_rows)
+    for row in csv_rows:
+        row.update(candidate_fields(row, latest_session_date))
     csv_path = write_scan_csv(
         csv_rows,
         out_dir=out_dir,

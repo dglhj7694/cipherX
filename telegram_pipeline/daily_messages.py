@@ -4,7 +4,7 @@ from collections import Counter
 from .daily_report import changes, market_lines
 from .decisions import close_groups, number
 from .rankers import is_truthy, same_day_hull_buy_turn, same_day_utbot_buy_turn, same_session_sell_turn
-from .swing import MAX_RISK_PCT, MIN_DOLLARS, MIN_RR
+from .swing import MIN_DOLLARS
 
 MESSAGE_KEYS = ("01_market", "02_setups", "03_risk")
 ACTIONS = {"BUY_CANDIDATE": "매수 검토", "WATCH": "관찰", "WAIT": "대기", "RISK": "위험"}
@@ -104,8 +104,8 @@ def _market(day, rows, valid, info, directory):
                  f"총 {len(themes)}개 테마 비교 · 괄호는 분석 수/구성 수입니다. 종목은 여러 테마에 포함될 수 있습니다.")
 
 
-def _scores(r):
-    return f"강도 {_fmt(r.get('strength_score'), '.2f')} · 타이밍 {_fmt(r.get('timing_score'), '.0f')}"
+def _names(rows, limit=5):
+    return ", ".join(r["ticker"] for r in rows[:limit]) or "해당 없음"
 
 
 def _turns(r, day):
@@ -114,97 +114,107 @@ def _turns(r, day):
     return "·".join(names)
 
 
-def _plan(r, day, approved):
-    reason = _brief(r.get("decision_reason"))
-    lines = [f"• {r['ticker']}  $" + _fmt(r.get("price")) + f" ({_pct(r['chg'])})  |  {_scores(r)}"]
-    lines.append(f"  {_brief(r.get('setup') or '패턴 대기')} · 직전 20일 평균 대비 거래량 {_fmt(r.get('rvol'), '.2f', '배')}")
-    lines.append(f"  5일 {_pct(r.get('chg_5d'))} · 20일선 대비 {_pct(r.get('dist_sma20_pct'))}"
-                 f" · ADX {_fmt(r.get('adx'), '.1f')} · CMF {_fmt(r.get('cmf'), '+.2f')}")
-    flags = _turns(r, day)
-    if flags:
-        lines.append(f"  당일 상승 전환  {flags}")
+def _pattern(r, day, approved):
+    """One primary pattern per ticker. A confirmed candidate follows the scoring engine's setup."""
+    setup = r.get("setup")
+    vol = _fmt(r.get("rvol"), ".2f", "배")
+    turns = _turns(r, day)
+    gap = number(r.get("drawdown_from_20d_high_pct"))
+    if setup in ("20일 돌파", "돌파 거래량 부족"):
+        return "20일 고점 돌파", f"직전 고가 {_fmt(r.get('prior_high20'))} 돌파" if number(r.get("prior_high20")) else "20일 고점 돌파"
+    if setup in ("52주 종가 신고가", "신고가 거래량 부족"):
+        return "52주 신고가", f"종가 신고가 · 거래량 {vol}" if approved else "52주 종가 경신"
+    if setup == "EMA21 지지 반등":
+        return "21일선 지지 반등", f"EMA21 지지 후 {_pct(r.get('chg'))}"
+    if setup == "HULL·UTBot 중 매수 전환":
+        return "추세 전환", (turns or "HULL 또는 UTBot") + " 상승 전환"
+    if setup == "고점 부근 추세 지속":
+        return "고점 부근 추세 지속", f"20일 고점 대비 {_pct(gap)}"
     if approved:
-        lines.append(f"  {_brief(r.get('plan_strategy'))} · {_brief(r.get('plan_state'))}")
-        entry, stop, target, target2 = [number(r.get(key)) for key in
-                                        ("plan_entry", "plan_stop", "plan_target1", "plan_target2")]
-        if entry and stop and target and 0 < stop < entry < target and r.get("plan_state") == "조건 확인":
-            second = f" / {target2:.2f}" if target2 and target2 > target else ""
-            lines.append(f"  조건가 {entry:.2f} · 무효화 {stop:.2f} · 목표 {target:.2f}{second}")
-        else:
-            lines.append("  유효한 진입 계획 확인 전까지 보류")
+        return "기타 매수 패턴", _brief(setup or r.get("plan_strategy") or "진입 심사 통과", 21)
+    if is_truthy(r.get("pocket_pivot_recent")) and number(r.get("days_since_pocket_pivot")) == 0:
+        return "포켓 피벗", f"최근 하락일 거래량 상회 · {_pct(r.get('chg'))}"
+    if is_truthy(r.get("ema21_bounce")):
+        return "21일선 지지 반등", f"EMA21 지지 후 {_pct(r.get('chg'))}"
+    if (is_truthy(r.get("atr_contracting")) and gap is not None and -2 <= gap <= 0
+            and 0 < (number(r.get("rvol")) or 0) < 1):
+        return "돌파 대기", f"고점 대비 {_pct(gap)} · 변동폭·거래량 축소"
+    if r.get("qbs_bucket") == "PULLBACK_WAIT":
+        return "눌림목", f"20일 고점 대비 {_pct(gap)}" if gap is not None else "상승 추세 중 조정"
+    if turns:
+        return "추세 전환", turns + " 상승 전환"
+    if (number(r.get("cmf")) or 0) > .05 and (number(r.get("obv_slope")) or 0) > .1:
+        return "수급 개선 신호", f"CMF {_fmt(r['cmf'], '+.2f')} · OBV 상승"
+    return "추가 신호 대기", f"강도 {_fmt(r.get('strength_score'), '.0f')}점"
+
+
+def candidate_fields(r, day):
+    """Shared Telegram and CSV labels. Never promote a WATCH or RISK decision."""
+    if (not is_truthy(r.get("quality_checked")) or r.get("scan_status") == "skipped"
+            or r.get("latest_bar_date") != str(day)):
+        return {}
+    action = r.get("decision")
+    approved = action == "BUY_CANDIDATE"
+    limit = 80 if is_truthy(r.get("defensive")) else 70
+    reason = _brief(r.get("decision_reason"), 21)
+    if not approved:
+        if (number(r.get("strength_score")) or 0) < limit:
+            return {}
+        if (action != "WATCH" or r.get("scan_taxonomy_risk_flags")
+                or (number(r.get("dollar_volume_20")) or 0) < MIN_DOLLARS
+                or (number(r.get("price")) or 0) < 5):
+            if action not in ACTIONS or (number(r.get("timing_score")) or 0) < limit:
+                return {}
+            return {"candidate_group": "심사 제외", "candidate_note": f"{ACTIONS[action]} · {reason}"}
+    pattern, signal = _pattern(r, day, approved)
+    if approved:
+        rr = number(r.get("close_rr"))
+        note = signal + (f" · 손익비 {rr:.2f}R" if rr else "")
+        group = "매수 검토"
     else:
-        lines.append(f"  보류 · {reason}  |  직전 20일 고가 {_fmt(r.get('prior_high20'))}")
-        follow = {"평균 거래량 미달": "거래량이 직전 20일 평균 이상으로 회복되는지 확인",
-                  "전략 충돌": "상반된 신호가 해소되고 진입 조건이 충족되는지 확인",
-                  "매수 패턴 대기": "거래량을 동반한 돌파나 EMA21 지지 반등 확인",
-                  "신고가 거래량 부족": "신고가와 직전 20일 평균의 1.5배 이상 거래량 확인",
-                  "돌파 거래량 부족": "돌파 유지와 직전 20일 평균의 1.5배 이상 거래량 확인"}
-        if reason in follow:
-            lines.append("  다음 확인 · " + follow[reason])
-    if number(r.get("close_rr")) is not None:
-        lines.append(f"  종가 반영 손익비 {_fmt(r['close_rr'])}R · 계획 손실폭 {_fmt(r.get('risk_pct'), '.2f', '%')}")
-    return "\n".join(lines)
-
-
-def _names(rows, limit=5):
-    return ", ".join(r["ticker"] for r in rows[:limit]) or "해당 없음"
+        if reason == "평균 거래량 미달" and number(r.get("rvol")) is not None:
+            reason = f"거래량 {_fmt(r['rvol'])}배로 부족"
+        if reason in ("신고가 거래량 부족", "돌파 거래량 부족"):
+            reason = f"거래량 {_fmt(r.get('rvol'))}배로 1.5배 미달"
+        note = f"{signal} · {reason}"
+        group = "관찰"
+    return {"candidate_group": f"{group} · {pattern}", "candidate_note": note}
 
 
 def _setups(day, valid):
     limit = 80 if any(is_truthy(r.get("defensive")) for r in valid) else 70
     strong = [r for r in valid if (number(r.get("strength_score")) or 0) >= limit]
-    both = [r for r in strong if (number(r.get("timing_score")) or 0) >= limit]
-    both.sort(key=lambda r: (-(number(r.get("qbs_score")) or 0), r["ticker"]))
-    buys = sorted((r for r in valid if r.get("decision") == "BUY_CANDIDATE"), key=lambda r: r["qbs_rank"])
-    watch = [r for r in both if r.get("decision") == "WATCH"]
-    other = [r for r in both if r.get("decision") in ("WAIT", "RISK")]
-    blocked = Counter(r.get("decision_reason") or "기타" for r in both if r.get("decision") != "BUY_CANDIDATE")
-    blocks = [
-        (f"최종 매수 검토 {len(buys)}개  |  점수 통과 후 관찰 {len(watch)}개 · 위험/대기 {len(other)}개\n"
-         f"분석 {len(valid):,}개 → 강도 {limit}점 이상 {len(strong):,}개 → 타이밍도 {limit}점 이상 {len(both):,}개\n"
-         f"최종 조건에 손익비 {MIN_RR}R 이상, 계획 손실폭 {MAX_RISK_PCT:g}% 이하, 전략·위험 심사가 포함됩니다.\n"
-         "점수는 100점 만점입니다. 가격은 달러 기준입니다."),
-    ]
-    if blocked:
-        blocks.append("점수 통과 후 제외된 이유\n" + " · ".join(f"{k} {v}개" for k, v in blocked.most_common(5)))
-    blocks.append("🟢 매수 검토 · 순위순 최대 5개" if buys else "모든 조건을 통과한 종목이 없습니다.")
-    blocks.extend(_plan(r, day, True) for r in buys[:5])
-    if len(buys) > 5:
-        blocks.append(f"추가 후보 {len(buys)-5}개 · " + _names(buys[5:], 10))
-    if other:
-        blocks.append("⛔ 점수 통과 후 위험·대기 판정\n" + "\n".join(
-            f"• {r['ticker']}  {_scores(r)} · {ACTIONS[r['decision']]} · {_brief(r.get('decision_reason'))}" for r in other[:5]))
-    if watch:
-        blocks.append("🟡 관찰 · 진입 보류 | 종합점수순 최대 5개\n" + _plan(watch[0], day, False))
-        blocks.extend(_plan(r, day, False) for r in watch[1:5])
-    monitor = sorted((r for r in strong if r.get("decision") == "WATCH" and not r.get("scan_taxonomy_risk_flags")
-                      and (number(r.get("dollar_volume_20")) or 0) >= MIN_DOLLARS and r["price"] >= 5),
-                     key=lambda r: (-r["strength_score"], r["ticker"]))
-    if monitor:
-        def tight(r):
-            gap = number(r.get("drawdown_from_20d_high_pct"))
-            return (is_truthy(r.get("atr_contracting")) and gap is not None and -2 <= gap <= 0
-                    and 0 < (number(r.get("rvol")) or 0) < 1)
+    both = sum((number(r.get("timing_score")) or 0) >= limit for r in strong)
+    buys = sum(r.get("decision") == "BUY_CANDIDATE" for r in valid)
+    groups = {}
+    ordered = sorted(valid, key=lambda r: (
+        0 if r["decision"] == "BUY_CANDIDATE" else 1,
+        r["qbs_rank"] if r["decision"] == "BUY_CANDIDATE" else -(number(r.get("qbs_score")) or 0),
+        r["ticker"]))
+    for r in ordered:
+        fields = candidate_fields(r, day)
+        if fields:
+            groups.setdefault(fields["candidate_group"], []).append(f"• {r['ticker']} — {fields['candidate_note']}")
 
-        patterns = [
-            ("눌림목 대기", [r for r in monitor if r.get("qbs_bucket") == "PULLBACK_WAIT"]),
-            ("고점 2% 이내 · ATR과 거래량 축소", [r for r in monitor if tight(r)]),
-            ("EMA21 지지 반등", [r for r in monitor if is_truthy(r.get("ema21_bounce"))]),
-            ("당일 Pocket Pivot", [r for r in monitor if is_truthy(r.get("pocket_pivot_recent"))
-                                  and number(r.get("days_since_pocket_pivot")) == 0]),
-            ("CMF > 0.05 · OBV 기울기 > 0.1", [r for r in monitor if (number(r.get("cmf")) or 0) > .05
-                                              and (number(r.get("obv_slope")) or 0) > .1]),
-            ("당일 상승 전환", [r for r in monitor if _turns(r, day)]),
-        ]
-        blocks.append("🔍 패턴별 관찰 · 강도순 최대 5개\n" + "\n".join(
-            f"{label}  |  {_names(pool)}" for label, pool in patterns)
-            + "\n수급 지표는 가격·거래량에 근거한 추정치입니다. 기관 매매 주체를 확인할 수 없습니다.")
-        waiting = [r for r in monitor if (number(r.get("timing_score")) or 0) < limit]
-        if waiting:
-            blocks.append("강도 상위 · 타이밍 미달\n" + "\n".join(
-                f"• {r['ticker']}  {_scores(r)} · {_brief(r.get('decision_reason'))}" for r in waiting[:5]))
-    return _page(f"🎯 2/3  매수 후보와 관찰 종목  |  {day}", blocks,
-                 "관찰 종목은 조건이 충족되지 않았습니다. 다음 시가에 갭이 생기면 손익비와 무효화 가격을 다시 확인하세요.")
+    blocks = [f"분석 {len(valid):,}개 → 강도 {limit}점 이상 {len(strong):,}개 → 타이밍도 {limit}점 이상 {both}개",
+              f"🟢 최종 매수 검토 {buys}개" + ("" if buys else " · 조건 충족 종목 없음")]
+    for prefix, heading in (("매수 검토", ""), ("관찰", "🟡 관찰 · 매수 조건 미충족"),
+                            ("심사 제외", "⛔ 점수는 통과했지만 심사에서 제외")):
+        first = True
+        for key, lines in groups.items():
+            section, _, pattern = key.partition(" · ")
+            if section != prefix:
+                continue
+            title = (heading + "\n" if heading and first else "")
+            if pattern:
+                count = f"{len(lines)}개 중 상위 5개" if len(lines) > 5 else f"{len(lines)}개"
+                title += f"▸ {pattern} ({count})\n"
+            if not pattern and len(lines) > 5:
+                title = title.rstrip() + f" ({len(lines)}개 중 상위 5개)\n"
+            blocks.append(title + "\n".join(lines[:5]))
+            first = False
+    return _page(f"🎯 2/3  유형별 매수 후보  |  {day}", blocks,
+                 "종목당 대표 유형 1개 · 유형별 상위 5개까지 표시\n거래량은 직전 20거래일 평균 대비 배수입니다.\n전체 목록과 진입·무효화·목표 가격은 CSV에서 확인하세요.")
 
 
 def _leaders(name, count, top, valid, direction):

@@ -1,0 +1,63 @@
+name: Validate daily Telegram reports
+on:
+  push:
+    branches: ['quality/telegram-reports-1223-lists']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -q -r requirements.txt pytest
+      - run: python -m pytest tests --ignore=tests/manual -q --tb=short
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-scan-final-51211861911
+          path: input/daily-scan-final-51211861911
+          run-id: '51211861911'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-scan-ext-final-51211861911
+          path: input/daily-scan-ext-final-51211861911
+          run-id: '51211861911'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: market-briefing-51211861911
+          path: briefing
+          run-id: '51211861911'
+          github-token: ${{ github.token }}
+      - run: DAILY_BRIEFING_DIR=briefing python -m tools.replay_scanner input verified
+      - name: Verify output against the original scan
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          snapshot=json.loads(Path("verified/telegram_digest/post_close/latest.json").read_text())
+          assert snapshot["market_date"]=="2026-12-22"
+          assert snapshot["result_count"]==2714 and snapshot["skip_count"]==376
+          parts=snapshot["briefing_refs"]["telegram_messages"]
+          assert "SPY" in parts[0] and "희토류/특수소재" in parts[0]
+          assert all(t in parts[1] for t in ["• BCO —", "• KNTK —", "• NATL —", "• PAYO —", "• U —", "▸ 눌림목", "▸ 추세 전환", "▸ 20일 고점 돌파", "최종 매수 검토 0개"])
+          assert all(t not in parts[1] for t in ["조건가 ", "목표1 ", "계획 손실폭 ", "종가 반영 손익비 "])
+          assert "CDNS" in parts[2] and "FLO" in parts[2]
+          print("REPORTS",list(map(len,parts)),sum(map(len,parts)))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-report-preview
+          path: |
+            verified/telegram_0*.txt
+            verified/verification.json
+            verified/telegram_digest/post_close/latest.json
+          if-no-files-found: error
