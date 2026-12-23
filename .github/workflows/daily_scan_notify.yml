@@ -1,10 +1,8 @@
-name: Daily Scan Notify
+name: Manual V3 close for 2026-12-23
 
 on:
-  schedule:
-    - cron: "15 16 * * 1-5"
-      timezone: "America/New_York"
-  workflow_dispatch:
+  push:
+    branches: ['ops/manual-close-20261223-b430d18']
 
 permissions:
   contents: read
@@ -15,6 +13,7 @@ concurrency:
 
 jobs:
   market_session:
+    if: github.event.before == 'b430d181c4ca4f2a140144d38397d910799a1173' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -31,7 +30,9 @@ jobs:
       - id: clock
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -m scripts.daily_session
+        run: |
+          python -m scripts.daily_session
+          grep -Fx 'market_date=2026-12-23' "$GITHUB_OUTPUT" || { echo 'run=false' >> "$GITHUB_OUTPUT"; exit 1; }
 
   market_briefing:
     needs: market_session
@@ -172,7 +173,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - market_session
-      - merge_and_notify
     if: ${{ !cancelled() && needs.market_session.outputs.run == 'true' }}
     timeout-minutes: 90
     strategy:
@@ -325,6 +325,20 @@ jobs:
         env:
           DAILY_BRIEFING_DIR: artifacts/daily_scan_combined/briefing
         run: |
+          python - <<'PY'
+          import os, requests, time
+          from telegram_pipeline.sender import _telegram_api
+          for pause in (0, 2, 5, 10):
+              time.sleep(pause)
+              try:
+                  res = requests.get(_telegram_api(os.environ["TELEGRAM_BOT_TOKEN"], "getMe"), timeout=12, allow_redirects=False)
+                  if res.ok and res.json().get("ok"):
+                      break
+              except (requests.RequestException, ValueError):
+                  pass
+          else:
+              raise SystemExit("Telegram unavailable before publication")
+          PY
           python -m scripts.daily_scan_and_notify \
             --out-dir artifacts/daily_scan_combined/final \
             --combine-final-dirs \
