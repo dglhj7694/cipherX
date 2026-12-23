@@ -1,0 +1,31 @@
+name: Verify close data without publication
+on:
+  push:
+    branches: ['quality/bars-51211861911']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q yfinance
+      - run: |
+          python -u - <<'PY'
+          import yfinance as yf
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          for symbol in "AADX AVNW CENT DMAC FRBA IMMR MITK OMDA REA TARA WOOF MP".split():
+              try:
+                  t=yf.Ticker(symbol)
+                  data=t.history(period='2y',auto_adjust=False)
+                  m=t.history_metadata
+                  k=['regularMarketPrice','regularMarketDayHigh','regularMarketDayLow','regularMarketVolume','currency','symbol','instrumentType']
+                  dt=datetime.fromtimestamp(m.get('regularMarketTime',0),ZoneInfo('America/New_York'))
+                  print("META",symbol,dt.isoformat(),[m.get(key) for key in k],data.iloc[-1].tolist())
+              except Exception as exc:
+                  print("META",symbol,type(exc).__name__)
+          PY
