@@ -74,7 +74,7 @@ def _ensure_branch(repo_full_name: str, branch: str, token: str) -> None:
     )
 
 
-def previous_close(day):
+def latest_snapshot():
     """Read by blob SHA to bind the history and the eventual update to one snapshot."""
     repo = os.getenv("DIGEST_PUBLISH_REPO") or os.environ["GITHUB_REPOSITORY"]
     token = os.getenv("DIGEST_PUBLISH_TOKEN") or os.getenv("GITHUB_TOKEN") or os.environ["GH_TOKEN"]
@@ -89,9 +89,17 @@ def previous_close(day):
     headers = dict(_api_headers(token), Accept="application/vnd.github.raw+json")
     blob = requests.get(f"https://api.github.com/repos/{repo}/git/blobs/{sha}", headers=headers, timeout=30)
     blob.raise_for_status()
-    previous = blob.json()
+    return blob.json(), sha
+
+
+def previous_close(day):
+    previous, sha = latest_snapshot()
+    if not sha:
+        return {}, ""
     if not previous.get("market_date") or previous["market_date"] > day.isoformat():
         raise RuntimeError("Missing or newer published session. Refusing to overwrite.")
+    if os.getenv("DAILY_MARKET_DATE") and previous["market_date"] == day.isoformat():
+        raise RuntimeError("Close already published. Refusing duplicate delivery.")
     refs = previous.get("briefing_refs") or {}
     return refs.get("performance", {}), sha
 

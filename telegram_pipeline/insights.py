@@ -141,9 +141,9 @@ def report_context(context, performance):
             lines.append(f"{direction} 테마(5일 중앙값) · " + ", ".join(labels))
     if context["plans"]:
         ready = sum(p["plan_state"] == "조건 확인" for p in context["plans"])
-        lines.extend(["", f"진입 조건 충족 {ready}개 · 조건가 / 무효화 / 1차 목표 (USD)"])
+        lines.extend(["", f"진입 조건 충족 {ready}개 중 최대 10개 · 조건가 / 무효화 / 1차 목표 (USD)"])
         ordered = sorted(context["plans"], key=lambda p: (p["plan_state"] != "조건 확인", p["rank"]))
-        for p in ordered[:5]:
+        for p in ordered[:10]:
             detail = ""
             if p.get("plan_entry"):
                 detail = (f" · {p['plan_entry']:.2f} / {p['plan_stop']:.2f} / "

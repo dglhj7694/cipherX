@@ -30,6 +30,8 @@ from telegram_pipeline.swing import SCORE_FIELDS, bar_features, rank_close
 from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health, report_context
 from telegram_pipeline.outcomes import track
 from telegram_pipeline.publisher import previous_close
+from telegram_pipeline.daily_report import daily_summary
+from telegram_pipeline.sender import send_daily_once
 from telegram_pipeline.decisions import annotate_decisions, price_error, short_report
 from config import COMBINED_SCAN_REGISTRY, DEFAULT_BIAS_MODE, JT, resolve_bias_mode
 from engine import detect_all_signals
@@ -3493,6 +3495,9 @@ def _send_telegram_if_enabled(
         raise RuntimeError("TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID must be set")
 
     text_messages = [str(text or "") for text in (message_texts or []) if str(text or "").strip()]
+    if text_messages and os.getenv("DAILY_MARKET_DATE"):
+        send_daily_once(token, chat_id, summary_text, csv_path, os.environ["DAILY_MARKET_DATE"])
+        return
     if text_messages:
         print(f"[SCAN] Sending Telegram digest messages: {len(text_messages)}")
         send_digest_telegram_messages(token, chat_id, text_messages)
@@ -3552,9 +3557,13 @@ def _build_post_close_digest_bundle(
     (out_dir / f"detail_{run_label}.txt").write_text(full_text, encoding="utf-8")
     summary_text = short_report(rows, market_date, scan_label)
     refs = digest.briefing_refs
-    context = report_context(refs.get("insights"), refs.get("performance", {}))
+    combined = bool(refs.get("combined_universe"))
+    context = report_context(refs.get("insights"), {} if combined else refs.get("performance", {}))
     if context:
         summary_text += "\n\n" + context
+    if combined:
+        summary_text = daily_summary(summary_text, market_date, rows, refs, os.getenv("DAILY_BRIEFING_DIR"))
+        refs.update(mode="daily_summary", expected_order=["daily_summary", "csv"], job="combine_and_notify")
     message_texts = [summary_text]
     digest.briefing_refs["decision_summary"] = summary_text
     summary_path = out_dir / f"trend_turn_summary_{run_label}.txt"
@@ -3853,6 +3862,9 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     skip_count_sum = csv_row_count - analyzed_count
     if not _sufficient_coverage(analyzed_count, csv_row_count):
         raise RuntimeError(f"Insufficient valid close data: {analyzed_count}/{csv_row_count}. Publication blocked.")
+    if publish_enabled and os.getenv("DAILY_MARKET_DATE") and not args.skip_telegram:
+        if not all(os.getenv(key, "").strip() for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")):
+            raise RuntimeError("Missing Telegram settings. No report published.")
     previous, blob = previous_close(latest_session_date) if publish_enabled else ({}, None)
     insights["profiles"] = profile_health(artifacts, latest_session_date, previous.get("profile_sizes", {}))
     performance = track(latest_session_date, insights.get("plans", []), previous)
@@ -4743,6 +4755,9 @@ def main() -> int:
         raise RuntimeError("--shard-index out of range")
 
     print(f"[MAIN] scan_mode={scan_mode}")
+    expected = os.getenv("DAILY_MARKET_DATE")
+    if scan_mode == "post_close" and expected and last_close(run_at_kst).isoformat() != expected:
+        raise RuntimeError("Trading session changed mid-run. Refusing to mix sessions.")
     if scan_mode in ("early_session", "pre_market") and not in_window(run_at_kst, scan_mode):
         raise RuntimeError(f"Outside {scan_mode} trading window. No snapshot published.")
 

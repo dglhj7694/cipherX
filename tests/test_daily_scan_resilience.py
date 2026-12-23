@@ -286,31 +286,30 @@ class DailyScanResilienceTests(unittest.TestCase):
     def test_daily_scan_workflow_uses_new_york_time(self):
         workflow_text = Path(".github/workflows/daily_scan_notify.yml").read_text(encoding="utf-8")
         self.assertEqual(workflow_text.count("- cron:"), 1)
-        self.assertIn('- cron: "5 16 * * 1-5"\n      timezone: "America/New_York"', workflow_text)
+        self.assertIn('- cron: "15 16 * * 1-5"\n      timezone: "America/New_York"', workflow_text)
         self.assertNotIn("schedule_guard", workflow_text)
         self.assertIn("workflow_dispatch:", workflow_text)
 
     def test_early_session_workflow_uses_shared_run_stamp(self):
         workflow_text = Path(".github/workflows/early_session_scan.yml").read_text(encoding="utf-8")
-        self.assertIn('- cron: "0 10 * * 1-5"', workflow_text)
-        self.assertIn('timezone: "America/New_York"', workflow_text)
+        self.assertNotIn("schedule:", workflow_text)
+        self.assertIn("workflow_dispatch:", workflow_text)
         self.assertGreaterEqual(workflow_text.count('--run-stamp "$RUN_STAMP"'), 2)
         self.assertGreaterEqual(workflow_text.count("RUN_STAMP: ${{ github.run_id }}-${{ github.run_attempt }}"), 2)
 
-    def test_kst_scheduled_workflows_use_single_seoul_cron_without_guard(self):
-        workflows = {
-            ".github/workflows/pre_market_1800_scan.yml": "0 18 * * 1-5",
-            ".github/workflows/pre_market_scan.yml": "0 21 * * 1-5",
-
-        }
-        for path, cron in workflows.items():
-            with self.subTest(path=path):
-                workflow_text = Path(path).read_text(encoding="utf-8")
-                self.assertEqual(workflow_text.count("- cron:"), 1)
-                self.assertIn(f'- cron: "{cron}"\n      timezone: "Asia/Seoul"', workflow_text)
-                self.assertIn("workflow_dispatch:", workflow_text)
-                self.assertNotIn("schedule_guard:", workflow_text)
-                self.assertNotIn("needs.schedule_guard", workflow_text)
+    def test_only_daily_is_automatic(self):
+        for name in ("early_session_scan", "pre_market_scan", "pre_market_1800_scan"):
+            text = Path(f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+            self.assertEqual(text.split("on:\n", 1)[1].split("\n\n")[0].strip(), "workflow_dispatch:")
+            self.assertNotIn("cron:", text)
+        daily = Path(".github/workflows/daily_scan_notify.yml").read_text(encoding="utf-8")
+        before, final = daily.split("  combine_and_notify:")
+        self.assertNotIn("TELEGRAM_BOT_TOKEN", before)
+        self.assertIn("--skip-telegram --out-dir artifacts/daily_scan/market_briefing", before)
+        self.assertIn("DAILY_BRIEFING_DIR", final)
+        self.assertEqual(daily.count("DAILY_MARKET_DATE:"), 5)
+        self.assertIn("python -m scripts.daily_session", daily)
+        self.assertIn("cancel-in-progress: false", daily)
 
 
 if __name__ == "__main__":

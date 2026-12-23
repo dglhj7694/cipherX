@@ -1,9 +1,6 @@
-name: Early Session Scan (10:00 ET)
+name: Early Session Scan (manual)
 
 on:
-  schedule:
-    - cron: "0 10 * * 1-5"
-      timezone: "America/New_York"
   workflow_dispatch:
 
 concurrency:

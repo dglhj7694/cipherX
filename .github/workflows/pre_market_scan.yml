@@ -1,9 +1,6 @@
-name: Pre-Market Scan (21:00 KST)
+name: Pre-Market Scan (manual)
 
 on:
-  schedule:
-    - cron: "0 21 * * 1-5"
-      timezone: "Asia/Seoul"
   workflow_dispatch:
 
 concurrency:

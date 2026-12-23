@@ -1,9 +1,6 @@
-name: Pre-Market 18:00 Realtime Scan
+name: Pre-Market 1800 (manual)
 
 on:
-  schedule:
-    - cron: "0 18 * * 1-5"
-      timezone: "Asia/Seoul"
   workflow_dispatch:
 
 concurrency:
