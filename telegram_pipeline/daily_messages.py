@@ -5,6 +5,7 @@ from .daily_report import changes, market_lines
 from .decisions import close_groups, number
 from .rankers import is_truthy, same_day_hull_buy_turn, same_day_utbot_buy_turn, same_session_sell_turn
 from .swing import MIN_DOLLARS
+from .outcomes import HORIZONS
 
 MESSAGE_KEYS = ("01_market", "02_setups", "03_risk")
 ACTIONS = {"BUY_CANDIDATE": "매수 검토", "WATCH": "관찰", "WAIT": "대기", "RISK": "위험"}
@@ -116,6 +117,8 @@ def _turns(r, day):
 
 def _pattern(r, day, approved):
     """One primary pattern per ticker. A confirmed candidate follows the scoring engine's setup."""
+    if r.get("playbook") and r.get("playbook_reason"):
+        return r["playbook"], _brief(r["playbook_reason"], 55)
     setup = r.get("setup")
     vol = _fmt(r.get("rvol"), ".2f", "배")
     turns = _turns(r, day)
@@ -167,6 +170,8 @@ def candidate_fields(r, day):
                 return {}
             return {"candidate_group": "심사 제외", "candidate_note": f"{ACTIONS[action]} · {reason}"}
     pattern, signal = _pattern(r, day, approved)
+    if r.get("score_version") == "swing-v3":
+        signal = f"{_fmt(r.get('qbs_score'), '.1f')}점 · {signal}"
     if approved:
         rr = number(r.get("close_rr"))
         note = signal + (f" · 손익비 {rr:.2f}R" if rr else "")
@@ -198,6 +203,8 @@ def _setups(day, valid):
 
     blocks = [f"분석 {len(valid):,}개 → 강도 {limit}점 이상 {len(strong):,}개 → 타이밍도 {limit}점 이상 {both}개",
               f"🟢 최종 매수 검토 {buys}개" + ("" if buys else " · 조건 충족 종목 없음")]
+    if any(r.get("score_version") == "swing-v3" for r in valid):
+        blocks.append("종합점수는 강도 40%와 타이밍 60%를 합한 값입니다. 각 항목을 따로 심사합니다.")
     for prefix, heading in (("매수 검토", ""), ("관찰", "🟡 관찰 · 매수 조건 미충족"),
                             ("심사 제외", "⛔ 점수는 통과했지만 심사에서 제외")):
         first = True
@@ -235,7 +242,7 @@ def _leaders(name, count, top, valid, direction):
 
 def _performance(performance, version):
     lines = ["📐 동일 모형 매수 후보의 가상 성과"]
-    for h in ("1", "5", "20"):
+    for h in map(str, HORIZONS):
         stats = performance.get("by_version", {}).get(h, {}).get(version, {})
         if stats.get("n"):
             lines.append(f"{h}일 · {stats['n']}건 · 평균 {stats['mean']:+.2f}% · 승률 {stats['win_pct']:.1f}%"
@@ -276,6 +283,12 @@ def _risk(day, rows, valid, refs):
         blocks.append("⚠️ 상승 중 추격 위험 · 등락률순 최대 5개\n" + "\n".join(
             f"• {r['ticker']}  {_pct(r['chg'])} · {_brief(r['decision_reason'])}"
             f" · EMA8 이격 {_fmt(r.get('extension_atr'), '+.2f', ' ATR')}" for r in chase[:5]))
+    fading = [r for r in valid if r.get("hull_phase") in ("추세 약화", "하락 전환")]
+    if fading:
+        fading.sort(key=lambda r: (r["chg"], r["ticker"]))
+        blocks.append(f"📉 HULL 추세 약화·하락 {len(fading)}개 · 하락률순\n" + "\n".join(
+            f"• {r['ticker']}  {_pct(r['chg'])} · " + ("HMA21·55 하락, -DI 우위"
+                if r["hull_phase"] == "하락 전환" else "HMA21 하락, OBV 약화") for r in fading[:5]))
     lines = [f"당일 HULL·UTBot 매도 전환 {len(turns)}개 · 하락률순", _names(turns)]
     for key, name in (("macd_cross", "MACD"), ("dmi_cross", "DMI")):
         available = [r for r in valid if r.get(key)]

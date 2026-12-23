@@ -115,13 +115,13 @@ def enrich_close(rows, groups=None):
             plan = ({k: row[k] for k in PLAN_FIELDS if k in row} if version else entry_plan(row))
             if version:
                 plan.update({k: row.get(k) for k in ("strength_score", "timing_score", "score_version",
-                            "setup", "qbs_score", "score_detail", "risk_pct", "close_rr", "rvol")})
+                            "setup", "playbook", "playbook_reason", "stage", "qbs_score", "score_detail", "risk_pct", "close_rr", "rvol")})
             row.update(plan)
             plans.append(dict(plan, ticker=ticker, rank=int(row["qbs_rank"]), price=round(row["price"], 2)))
         elif (version and row.get("decision") == "WATCH" and (row.get("strength_score") or 0) >= 70
               and (number(row.get("dollar_volume_20")) or 0) >= 20_000_000 and row["price"] >= 5
               and not row.get("scan_taxonomy_risk_flags")):
-            watch.append({k: row.get(k) for k in ("ticker", "strength_score", "timing_score", "decision_reason")})
+            watch.append({k: row.get(k) for k in ("ticker", "strength_score", "timing_score", "decision_reason", "setup", "playbook")})
     watch.sort(key=lambda r: (-r["strength_score"], -r["timing_score"], r["ticker"]))
     return {"regime": regime, "breadth": breadth, "themes": themes, "watch": watch[:10], "score_version": version,
             "plans": sorted(plans, key=lambda x: x["rank"])}

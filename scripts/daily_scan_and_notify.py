@@ -28,7 +28,9 @@ from scripts.quote_retry import MissingDailyClose, close_history, retry_cache_lo
 from scripts.market_clock import in_window, last_close
 from telegram_pipeline.swing import SCORE_FIELDS, bar_features, rank_close
 from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health, report_context
-from telegram_pipeline.outcomes import track
+from telegram_pipeline.outcomes import track, watch_sample
+from telegram_pipeline.events import read_events
+from telegram_pipeline.setups import close_features
 from telegram_pipeline.publisher import previous_close
 from telegram_pipeline.daily_report import daily_summary
 from telegram_pipeline.daily_messages import candidate_fields, daily_messages, MESSAGE_KEYS
@@ -244,12 +246,12 @@ POST_CLOSE_FINAL_ENTRY_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"group": "final", "key": "final_entry_reason", "label": "FinalEntryReason", "type": "text", "description": "A/B/C score summary and gate result", "rule": "A#/B#/C# + PASS/FAIL reason", "example": "A4/B3/C2 | PASS"},
 )
 POST_CLOSE_QBS_FIELD_SPECS: tuple[dict[str, str], ...] = (
-    {"group": "qbs", "key": "qbs_score", "label": "QBSScore", "type": "number", "description": "Quant Buy Score for post-close board candidates", "rule": "swing-v2: 40% strength + 60% timing after separate eligibility checks", "example": "87.0"},
+    {"group": "qbs", "key": "qbs_score", "label": "QBSScore", "type": "number", "description": "Quant Buy Score for post-close board candidates", "rule": "swing-v3: 40% strength + 60% timing after separate eligibility checks", "example": "87.0"},
     {"group": "qbs", "key": "qbs_bucket", "label": "QBSBucket", "type": "text", "description": "QBS candidate bucket", "rule": "BUY_NOW / CHASE_WATCH / PULLBACK_WAIT / EXCLUDE", "example": "BUY_NOW"},
     {"group": "qbs", "key": "qbs_rank", "label": "QBSRank", "type": "number", "description": "Rank inside QBS bucket", "rule": "1..N after sorting by QBS", "example": "1"},
     {"group": "qbs", "key": "qbs_tags", "label": "QBSTags", "type": "text", "description": "Highest priority setup", "rule": "one setup only", "example": "20일 돌파"},
     {"group": "qbs", "key": "qbs_risk_flags", "label": "QBSRiskFlags", "type": "text", "description": "Risk flags applied by QBS", "rule": "flags joined with +", "example": "chase_risk+low_volume"},
-    {"group": "qbs", "key": "qbs_membership_count", "label": "QBSMembershipCount", "type": "number", "description": "Number of scored triggers", "rule": "0 or 1 for swing-v2", "example": "1"},
+    {"group": "qbs", "key": "qbs_membership_count", "label": "QBSMembershipCount", "type": "number", "description": "Number of scored triggers", "rule": "0 or 1 for swing-v3", "example": "1"},
 )
 POST_CLOSE_TECHNICAL_BUY_FIELD_SPECS: tuple[dict[str, str], ...] = (
     {"group": "technical_buy", "key": "technical_buy_score", "label": "TechnicalBuyScore", "type": "number", "description": "Technical buy signal cluster score", "rule": "weighted buy signals + cluster/volume/flow bonuses - risk penalties", "example": "13.5"},
@@ -1618,6 +1620,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
             latest_bar_date = str(latest_bar)[:10] if latest_bar is not None else ""
         advanced_metrics = _compute_post_close_row_metrics(frame)
         advanced_metrics.update(bar_features(frame))
+        advanced_metrics.update(close_features(frame))
         if _safe_float(latest.get("EMA8")) <= 0:
             advanced_metrics["dist_ema8_pct"] = None
 
@@ -1813,7 +1816,9 @@ def write_scan_csv(
     output_path = out_dir / f"scanner_full_{run_label}.csv"
     if extra_field_specs:
         field_specs = _unique_field_specs([*scanner_csv_field_specs(), *[dict(spec) for spec in extra_field_specs]])
-        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date", "price", "chg", *SCORE_FIELDS, *PLAN_FIELDS]
+        priority = ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date", "price", "chg",
+                    "candidate_group", "candidate_note", "stage", "qbs_score", "strength_score", "timing_score",
+                    *SCORE_FIELDS, *PLAN_FIELDS]
         field_specs.sort(key=lambda spec: priority.index(spec["key"]) if spec["key"] in priority else len(priority))
         payload = scanner_rows_to_csv_bytes(rows, field_specs=field_specs)
     else:
@@ -3876,7 +3881,8 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     csv_rows = annotate_rows_with_technical_buy(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_startup9_confirm(csv_rows, target_date=latest_session_date)
     csv_rows = annotate_rows_with_scan_taxonomy(csv_rows, target_date=latest_session_date)
-    csv_rows = rank_close(csv_rows, latest_session_date)
+    events = read_events(latest_session_date, PROJECT_ROOT / "data" / "close_events")
+    csv_rows = rank_close(csv_rows, latest_session_date, events=events)
     csv_rows = annotate_decisions(csv_rows, latest_session_date)
     analyzed_count = _count_analyzed_rows(csv_rows)
     csv_row_count = len(csv_rows)
@@ -3900,7 +3906,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
             raise RuntimeError("Missing Telegram settings. No report published.")
     previous, blob = previous_close(latest_session_date) if publish_enabled else ({}, None)
     insights["profiles"] = profile_health(artifacts, latest_session_date, previous.get("profile_sizes", {}))
-    performance = track(latest_session_date, insights.get("plans", []), previous)
+    performance = track(latest_session_date, insights.get("plans", []), previous, watch=watch_sample(csv_rows))
     performance["profile_sizes"] = {h["profile"]: h["count"] for h in insights["profiles"]}
     write_json(insights, out_dir=out_dir, filename="insights.json")
     write_json(performance, out_dir=out_dir, filename="performance.json")

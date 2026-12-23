@@ -5,8 +5,8 @@ from statistics import mean, median
 
 from .decisions import number
 
-HORIZONS = (1, 5, 20)
-KEEP_SESSIONS = 63
+HORIZONS = (1, 3, 5, 10, 20, 60)
+KEEP_SESSIONS = 126
 
 
 def fetch_prices(tickers, start, end):
@@ -40,7 +40,12 @@ def measure(ticker, dates, quotes):
     entry = bars[0]["Open"]
     gain = 100 * (bars[-1]["Close"] / entry - 1)
     benchmark = 100 * (spy[-1]["Close"] / spy[0]["Open"] - 1)
-    return dict(start=dates[0], end=dates[-1], entry=round(entry, 4), close=round(bars[-1]["Close"], 4),
+    peak = entry
+    drawdown = 0.0
+    for bar in bars:
+        peak = max(peak, bar["Close"])
+        drawdown = min(drawdown, 100 * (bar["Close"] / peak - 1))
+    return dict(max_drawdown=round(drawdown, 4), start=dates[0], end=dates[-1], entry=round(entry, 4), close=round(bars[-1]["Close"], 4),
                 gain=round(gain, 4), excess=round(gain - benchmark, 4),
                 mfe=round(100 * (max(b["High"] for b in bars) / entry - 1), 4),
                 mae=round(100 * (min(b["Low"] for b in bars) / entry - 1), 4))
@@ -49,7 +54,8 @@ def measure(ticker, dates, quotes):
 def _stats(values):
     if not values:
         return {"n": 0}
-    return {"n": len(values), "win_pct": round(100 * mean(v["gain"] > 0 for v in values), 1),
+    drawdowns = [v["max_drawdown"] for v in values if "max_drawdown" in v]
+    return {"n": len(values), "worst_drawdown": min(drawdowns, default=None), "win_pct": round(100 * mean(v["gain"] > 0 for v in values), 1),
             "mean": round(mean(v["gain"] for v in values), 2),
             "median": round(median(v["gain"] for v in values), 2),
             "excess": round(mean(v["excess"] for v in values), 2),
@@ -59,11 +65,22 @@ def _stats(values):
 
 def _sessions(day):
     import pandas_market_calendars as calendars
-    dates = calendars.get_calendar("NYSE").valid_days(day - timedelta(days=130), day)
+    dates = calendars.get_calendar("NYSE").valid_days(day - timedelta(days=210), day)
     return [stamp.date().isoformat() for stamp in dates][-KEEP_SESSIONS:]
 
 
-def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices):
+def watch_sample(rows, limit=3):
+    """Freeze one liquid WATCH per strategy, capped separately from buy performance."""
+    pool = sorted((r for r in rows if r.get("playbook") and r.get("decision") == "WATCH"
+                   and str(r.get("candidate_group", "")).startswith("관찰 · ")),
+                  key=lambda r: (-r["qbs_score"], r["ticker"]))
+    best = {}
+    for r in pool:
+        best.setdefault(r["playbook"], {k: r[k] for k in ("ticker", "playbook", "score_version", "qbs_score")})
+    return list(best.values())[:limit]
+
+
+def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices, watch=()):
     """One immutable cohort per session, including empty days. Retry missing quotes."""
     sessions = _sessions(day) if calendar is None else calendar
     current = day.isoformat()
@@ -80,16 +97,21 @@ def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices):
     days.setdefault(current, [
         {"ticker": p["ticker"], "state": p["plan_state"], "strategy": p.get("plan_strategy", "미분류"),
          "repeat": p["ticker"] in prior, "results": {},
-         **{k: p[k] for k in ("score_version", "qbs_score", "strength_score", "timing_score", "setup",
+         **{k: p[k] for k in ("score_version", "qbs_score", "strength_score", "timing_score", "setup", "playbook", "stage",
                                "plan_entry", "plan_stop", "plan_target1") if k in p}} for p in plans
     ])
+    prior_watch = previous.get("watch_days", {})
+    watches = {d: [dict(item, results=dict(item["results"])) for item in prior_watch[d]]
+               for d in sessions if d in prior_watch}
+    watches.setdefault(current, [dict(item, results={}) for item in watch])
     due, pending = [], defaultdict(int)
     for i, signal in enumerate(sessions):
-        for item in days.get(signal, []):
+        for item in days.get(signal, []) + watches.get(signal, []):
             for h in HORIZONS:
                 key = str(h)
                 if i + h >= len(sessions):
-                    pending[key] += 1
+                    if "state" in item:
+                        pending[key] += 1
                 elif key not in item["results"]:
                     due.append((item, key, sessions[i + 1:i + 1 + h]))
     quotes = {}
@@ -104,15 +126,23 @@ def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices):
         result = measure(item["ticker"], dates, quotes)
         if result:
             item["results"][key] = result
-        else:
+        elif "state" in item:
             missing[key] += 1
     if missing:
         print(f"::warning::Missing mature observations {dict(missing)}")
     records = [item for cohort in days.values() for item in cohort]
     summary, by_strategy, ready = {}, {}, {}
-    by_version, by_score = {}, {}
+    by_version, by_score, by_playbook, watch_stats = {}, {}, {}, {}
+    observations = [item for cohort in watches.values() for item in cohort]
     for h in HORIZONS:
         key = str(h)
+        for cohort, report in ((records, by_playbook), (observations, watch_stats)):
+            groups = defaultdict(list)
+            for item in cohort:
+                if key in item["results"]:
+                    label = item.get("playbook") or item.get("setup") or item.get("strategy", "미분류")
+                    groups[f"{item.get('score_version', 'legacy')} · {label}"].append(item["results"][key])
+            report[key] = {name: _stats(values) for name, values in sorted(groups.items())}
         settled = [r for r in records if key in r["results"]]
         summary[key] = dict(_stats([r["results"][key] for r in settled]),
                             pending=pending[key], missing=missing[key])
@@ -132,4 +162,5 @@ def track(day, plans, previous=None, *, calendar=None, loader=fetch_prices):
             grouped[item["strategy"]].append(item["results"][key])
         by_strategy[key] = {name: _stats(values) for name, values in sorted(grouped.items())}
     return dict(version=1, days=days, summary=summary, ready=ready, by_strategy=by_strategy,
-                by_version=by_version, by_score=by_score)
+                by_version=by_version, by_score=by_score, by_playbook=by_playbook,
+                watch_days=watches, watch_stats=watch_stats)

@@ -2498,6 +2498,7 @@ def _render_close_insights(refs):
                       "plan_rr": "손익비(R)", "plan_strategy": "전략", "plan_note": "확인사항"}
             if info.get("score_version"):
                 fields = {"ticker": "종목", "qbs_score": "종합", "strength_score": "강도", "timing_score": "타이밍",
+                          "stage": "추세 단계", "playbook": "대표 유형", "playbook_reason": "선정 근거",
                           "setup": "패턴", "rvol": "상대거래량", "close_rr": "종가 반영 R", "risk_pct": "계획 손실폭(%)",
                           **fields, "score_detail": "점수 내역"}
             ordered = sorted(plans, key=lambda p: (p["plan_state"] != "조건 확인", p["rank"]))
@@ -2507,7 +2508,7 @@ def _render_close_insights(refs):
         if info.get("watch"):
             st.markdown("**강도 상위 관찰 종목 · 매수 보류**")
             st.dataframe([{"종목": r["ticker"], "강도": r["strength_score"], "타이밍": r["timing_score"],
-                           "보류 사유": r["decision_reason"]} for r in info["watch"]], hide_index=True, width="stretch")
+                           "유형": r.get("playbook") or r.get("setup"), "보류 사유": r["decision_reason"]} for r in info["watch"]], hide_index=True, width="stretch")
     with theme_tab:
         st.caption("5일 수익률 중앙값과 전체 분석 종목 중앙값의 차이로 정렬합니다. "
                    "당일 중앙값이 음수면 하락률, 그 외에는 상승률 순으로 대표 종목을 표시합니다. "
@@ -2522,7 +2523,7 @@ def _render_close_insights(refs):
             st.info("비교 가능한 테마가 없습니다.")
     with result_tab:
         performance = refs.get("performance") or {}
-        st.caption("최근 63거래일 신호를 다음 거래일 시가부터 각 기간 종가까지 보유한 가정입니다. "
+        st.caption("저장된 신호를 다음 거래일 시가부터 각 기간 종가까지 보유한 가정입니다. "
                    "수정주가 기준이며 거래비용과 손절은 반영하지 않습니다. 연속 신호는 일자별로 집계합니다.")
         records = []
         for h, group in performance.get("summary", {}).items():
@@ -2533,6 +2534,7 @@ def _render_close_insights(refs):
                 records.append({"구분": label, "보유": f"{h}일", "완료": data["n"],
                                 "평균(%)": data.get("mean"), "중앙값(%)": data.get("median"),
                                 "SPY 대비(%p)": data.get("excess"), "승률(%)": data.get("win_pct"),
+                                "최악 종가 낙폭(%)": data.get("worst_drawdown"),
                                 "평균 최대 하락(%)": data.get("mean_mae"), "평균 최대 상승(%)": data.get("mean_mfe")})
         if records:
             st.dataframe(records, hide_index=True, width="stretch")
@@ -2540,6 +2542,15 @@ def _render_close_insights(refs):
                        for h, v in performance["summary"].items()))
             if not any(r["완료"] for r in records):
                 st.info("보유 기간이 끝난 유효 표본이 없습니다. 미확정 수익률은 집계에서 제외합니다.")
+            for kind, title in (("by_playbook", "매수 검토 유형별 성과"),
+                                ("watch_stats", "관찰 표본 성과 · 유형당 1개, 하루 최대 3개")):
+                details = [{"기간": h + "일", "모형 · 유형": name, "표본": v["n"],
+                            "승률(%)": v["win_pct"], "평균(%)": v["mean"],
+                            "SPY 대비(%p)": v["excess"], "최악 종가 낙폭(%)": v.get("worst_drawdown")}
+                           for h, table in performance.get(kind, {}).items() for name, v in table.items()]
+                if details:
+                    st.markdown(f"**{title}**")
+                    st.dataframe(details, hide_index=True, width="stretch")
             strategies = [{"보유": h + "일", "전략": name, "표본": data["n"], "승률(%)": data["win_pct"],
                            "평균(%)": data["mean"], "SPY 대비(%p)": data["excess"]}
                           for h, groups in performance["by_strategy"].items() for name, data in groups.items()]

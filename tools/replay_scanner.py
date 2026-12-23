@@ -56,6 +56,10 @@ def replay(root, out):
     assert [p["ticker"] for p in info["plans"]] == tickers
     assert [p["ticker"] for p in perf["days"][str(day)]] == tickers
     assert info["breadth"]["count"] == len(valid)
+    assert set(perf["summary"]) == {"1", "3", "5", "10", "20", "60"}
+    observed = perf["watch_days"][str(day)]
+    assert len(observed) <= 3 and not set(tickers) & {w["ticker"] for w in observed}
+    assert all(r.get("stage") and r.get("hull_phase") for r in valid)
     assert all(not g["n"] and g["pending"] == len(buys) for g in perf["summary"].values())
     stats.update(themes=len(info["themes"]), plan_states=Counter(p["plan_state"] for p in info["plans"]))
     evidence = json.dumps(stats, ensure_ascii=False)
@@ -68,6 +72,8 @@ def replay(root, out):
         assert all(f"({key})" in title for key, title in zip(
             ["ticker", "decision", "decision_reason", "market_direction", "latest_bar_date"], header
         )), header[:5]
+        for field in ("stage", "playbook", "hma21_delta_pct", "weekly_hma21_pct", "peer_rank", "timing_budget"):
+            assert sum(title.endswith(f"({field})") for title in header) == 1
         by_symbol = {r["ticker"]: r["decision"] for r in rows}
         group, note = [next(i for i, field in enumerate(header) if field.endswith(f"({key})"))
                        for key in ("candidate_group", "candidate_note")]
@@ -88,7 +94,7 @@ def replay(root, out):
     cards = digest["briefing_refs"]["decision_cards"]
     assert [i["ticker"] for i in cards[0]["items"]] == tickers[:5]
     assert [c["count"] for c in cards] == [len(buys), stats["directions"]["STRONG"], stats["directions"]["WEAK"]]
-    assert all(r["score_version"] == "swing-v2" and 0 <= r["strength_score"] <= 100
+    assert all(r["score_version"] == "swing-v3" and 0 <= r["strength_score"] <= 100
                and 0 <= r["timing_score"] <= 100 and 0 <= r["qbs_score"] <= 100 for r in valid)
     assert all(r["close_rr"] >= 1.5 and r["risk_pct"] <= 8 and r["plan_state"] == "조건 확인"
                and r["dollar_volume_20"] >= 20_000_000 for r in buys)

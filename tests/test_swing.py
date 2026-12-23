@@ -91,7 +91,7 @@ class SwingTest(TestCase):
         weak = [symbol(ticker=str(i), chg=-2, session_prev_close=100/0.98,
                        dist_sma20_pct=-2, jg_key="SELL") for i in range(100)]
         self.assertNotEqual(rank_close([one]+weak, DAY)[0]["qbs_bucket"], "BUY_NOW")
-        self.assertEqual(market_direction(symbol(chg=.2, session_prev_close=99.8, chg_5d=2, score_version="swing-v2")), "UP")
+        self.assertEqual(market_direction(symbol(chg=.2, session_prev_close=99.8, chg_5d=2, score_version="swing-v3")), "UP")
 
     def test_score_bands_use_frozen_signal(self):
         dates = [str(DAY), "2026-12-22"]
@@ -99,5 +99,5 @@ class SwingTest(TestCase):
         quote = dict(Open=100, Low=99, High=103, Close=101)
         second = track(date.fromisoformat(dates[1]), [], base, calendar=dates,
                        loader=lambda *_: {(t, dates[1]): quote for t in ("TEST", "SPY")})
-        self.assertEqual(second["by_version"]["1"]["swing-v2"]["n"], 1)
-        self.assertEqual(second["by_score"]["1"]["swing-v2 · 90–100"]["n"], 1)
+        self.assertEqual(second["by_version"]["1"]["swing-v3"]["n"], 1)
+        self.assertEqual(second["by_score"]["1"]["swing-v3 · 90–100"]["n"], 1)

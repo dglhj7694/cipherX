@@ -5,12 +5,14 @@ from .decisions import common_entry_block, number, price_error
 from .insights import PLAN_FIELDS, entry_plan
 from .rankers import is_truthy, same_session_buy_turn
 from .selectors import _is_chase_risk, select_five_day_top_rows
+from .setups import BAR_FIELDS, RESULT_FIELDS, classify, compare_themes
 
-VERSION = "swing-v2"
+VERSION = "swing-v3"
 MIN_RR = 1.5
 MAX_RISK_PCT = 8.0
 MIN_DOLLARS = 20_000_000
 SCORE_FIELDS = {
+    **BAR_FIELDS, **RESULT_FIELDS,
     "score_version": "점수버전", "strength_score": "종목강도", "timing_score": "진입타이밍",
     "setup": "확인패턴", "swing_block": "보류사유", "risk_pct": "계획손실률(%)",
     "close_rr": "종가반영손익비", "extension_atr": "EMA8이격(ATR)", "rvol": "상대거래량",
@@ -52,13 +54,23 @@ def strength(row):
     medium = min(100, max(0, value("ret60_percentile"))) if value("ret60_pct") > 0 else 0
     ma50, ma200 = value("dist_sma50_pct"), value("dist_sma200_pct")
     rising = ma50 > 0 and value("hma60_slope_pct") > 0
-    return {
-        "상대강도": round(0.20*rs + 0.15*medium, 2),
-        "추세": 10*sum((ma50 > 0, ma200 > ma50 > 0,
+    structure = (row.get("setup") in {"20일 돌파", "52주 종가 신고가", "EMA21 지지 반등"}
+                 or is_truthy(row.get("vcp_base")) or is_truthy(row.get("squeeze_release")))
+    tight = is_truthy(row.get("atr_contracting")) or is_truthy(row.get("three_weeks_tight"))
+    parts = {
+        "상대강도": round(.12*rs + .08*medium, 2),
+        "추세": 5*sum((ma50 > 0, ma200 > ma50 > 0,
                          row.get("weekly_trend_context") in {"UPTREND", "STRONG_UPTREND"})),
-        "추세강도": (15 if value("adx") >= 25 else 8 if value("adx") >= 20 else 0) if rising else 0,
-        "수급": 10*sum((value("cmf") > 0.05, value("obv_slope") > 0.1)),
+        "추세강도": (5 if value("adx") >= 25 else 3 if value("adx") >= 20 else 0) if rising else 0,
+        "수급": 10*(value("cmf") > .05) + 5*(value("obv_slope") > .1),
+        "구조": 15 if structure else 10 if tight or is_truthy(row.get("uptrend_persistent")) else 0,
     }
+    if row.get("theme_ref"):
+        parts["테마"] = round(10 * value("peer_rank") / 100 + 5*(value("theme_edge20") > 0), 2)
+    for key, label, weight in (("option_signal", "옵션", 5), ("earnings_signal", "실적", 10)):
+        if isinstance(row.get(key), bool):
+            parts[label] = weight * row[key]
+    return parts
 
 
 def trigger(row, day, volume):
@@ -72,6 +84,10 @@ def trigger(row, day, volume):
         return ("52주 종가 신고가", 25) if volume >= 1.5 else ("신고가 거래량 부족", 0)
     if is_truthy(row.get("ema21_bounce")):
         return "EMA21 지지 반등", 22
+    if (is_truthy(row.get("squeeze_release")) and volume >= 1.5):
+        return "상방 압축 해소", 22
+    if is_truthy(row.get("hma21_recovery")) and (number(row.get("hma55_delta_pct")) or 0) > 0:
+        return "HULL 재상승", 18
     if same_session_buy_turn(row, day):
         return "HULL·UTBot 중 매수 전환", 18
     distance = number(row.get("drawdown_from_20d_high_pct"))
@@ -104,26 +120,41 @@ def score_row(row, day, defensive, five_day_top):
         risk = loss / basis * 100
         width = loss / atr if atr else 0
         row.update(close_rr=rr, risk_pct=risk)
+    classify(row)
     quality = strength(row)
+    budget = 70 + 15*("테마" in quality) + 5*("옵션" in quality) + 10*("실적" in quality)
     timing = {
         "패턴": points,
-        "거래량": 20 if volume >= 1.5 else 15 if volume >= 1.2 else 10 if volume >= 1 else 0,
-        "이격": 0 if extension is None or not 0 <= extension <= 2 else 15 if extension <= 1 else 8,
-        "손익비": 30 if rr >= 2 else 22 if rr >= MIN_RR else 10 if rr >= 1 else 0,
+        "거래량": 15 if volume >= 1.5 else 10 if volume >= 1.2 else 5 if volume >= 1 else 0,
+        "이격": 0 if extension is None or not 0 <= extension <= 2 else 10 if extension <= 1 else 5,
+        "손익비": 25 if rr >= 2 else 18 if rr >= MIN_RR else 8 if rr >= 1 else 0,
         "손절폭": 10 if 0.5 <= width <= 2.5 and risk <= MAX_RISK_PCT else 0,
     }
-    s, t = round(sum(quality.values()), 2), sum(timing.values())
+    short, medium = (number(row.get(k)) for k in ("hma21_delta_pct", "hma55_delta_pct"))
+    if None not in (short, medium):
+        # A turn already used as the entry trigger cannot earn a second turn bonus.
+        if setup in ("HULL 재상승", "HULL·UTBot 중 매수 전환"):
+            timing["HULL"] = 8 if medium > 0 and short > 0 else 0
+        else:
+            timing["HULL"] = 15 if short > 0 and medium > 0 else 7 if short > 0 else 0
+    timing_budget = 100 if "HULL" in timing else 85
+    row.update(strength_budget=budget, timing_budget=timing_budget)
+    s = round(100 * sum(quality.values()) / budget, 2)
+    t = round(100 * sum(timing.values()) / timing_budget, 2)
     row.update(strength_score=s, timing_score=t, qbs_score=round(0.4*s + 0.6*t, 2),
                score_detail=" · ".join(f"{k} {v}" for k, v in {**quality, **timing}.items()),
                qbs_tags=setup, qbs_membership_count=int(bool(points)))
     chase = _is_chase_risk(row, {"five_day_top"} if row["ticker"] in five_day_top else set())
     chase = chase or (extension is not None and extension > 2)
+    if chase:
+        row["stage"] = "추격 주의"
     threshold = 80 if defensive else 70
     checks = [
         (price < 5 or (number(row.get("dollar_volume_20")) or 0) < MIN_DOLLARS, "가격·거래대금 미달"),
         (is_truthy(row.get("hma_ema_short_entry")) or is_truthy(row.get("hma_ema_short_aligned")), "하락 정렬"),
         ((number(row.get("multi_sell")) or 0) >= 2, "복수 매도 신호"),
         (chase, "추격 주의"),
+        (row["hull_phase"] in ("하락 전환", "추세 약화"), "HULL 약세 확인"),
         ("prior_high20" in row and not row["prior_high20"], "돌파 기준가 누락"),
         (extension is None or extension < 0, "ATR·EMA8 조건 미달"),
         ((number(row.get("dist_sma50_pct")) or 0) <= 0, "50일선 미회복"),
@@ -149,11 +180,19 @@ def score_row(row, day, defensive, five_day_top):
         row["qbs_bucket"] = "EXCLUDE"
 
 
-def rank_close(rows, day):
+def rank_close(rows, day, *, events=None):
     """Recompute from raw features, never carry a shard's plan or rank into the merge."""
     derived = (set(PLAN_FIELDS) | set(SCORE_FIELDS)) - {"prior_high20", "prior_rvol", "ema21_bounce"}
+    derived -= set(BAR_FIELDS)
+    derived.update(("candidate_group", "candidate_note"))
     clean = [{k: v for k, v in r.items() if k not in derived and not k.startswith("qbs_")} for r in rows]
     valid = [r for r in clean if is_truthy(r.get("quality_checked")) and not price_error(r, day)]
+    compare_themes(valid)
+    for r in valid:
+        extra = (events or {}).get(r["ticker"], {})
+        for key in ("option_signal", "earnings_signal"):
+            if isinstance(extra.get(key), bool):
+                r[key] = extra[key]
     above = [v > 0 for r in valid if (v := number(r.get("dist_sma20_pct"))) is not None]
     defensive = bool(len(valid) >= 100 and above and sum(above) <= .4*len(above)
                      and sum(float(r["chg"]) > 0 for r in valid) <= .4*len(valid))
