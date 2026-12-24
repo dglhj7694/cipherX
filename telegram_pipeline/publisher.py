@@ -104,6 +104,15 @@ def previous_close(day):
     return refs.get("performance", {}), sha
 
 
+def published_close_for_resend(day):
+    """Return the existing observation history; never modify the published close."""
+    previous, sha = latest_snapshot()
+    refs = previous.get("briefing_refs") or {}
+    if not sha or previous.get("market_date") != day.isoformat() or not refs.get("combined_universe"):
+        raise RuntimeError("Manual resend requires the exact already-published combined close")
+    return refs.get("performance", {})
+
+
 def _upsert_file(repo_full_name: str, branch: str, path: str, content: str, token: str, commit_message: str,
                  expected_sha: str | None = None) -> None:
     contents_url = f"https://api.github.com/repos/{repo_full_name}/contents/{path}"

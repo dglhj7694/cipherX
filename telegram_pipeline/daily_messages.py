@@ -28,28 +28,18 @@ def _brief(value, size=42):
 
 
 def _page(title, blocks, footer):
-    """Keep headers, complete records and the footer. Count emoji conservatively."""
-    text = title
-    omitted = False
-    for block in filter(None, blocks):
-        candidate = text + "\n\n" + block
-        if len((candidate + "\n\n" + footer).encode("utf-16-le")) <= 7900:
-            text = candidate
-        else:
-            omitted = True
-    if omitted:
-        footer += "\n분량을 넘긴 항목은 생략했어요. 전체 종목은 CSV에서 확인하세요."
-    return text + "\n\n" + footer
+    """Keep all records. The sender paginates oversized Telegram reports."""
+    return "\n\n".join([title, *filter(None, blocks), footer])
 
 
 def _returns(stats):
     return " / ".join(_pct(stats.get("median_" + period)) for period in ("1d", "5d", "20d"))
 
 
-def _theme_detail(t):
+def _theme_detail(t, movers):
     return (f"• {t['theme']} ({t['count']}/{t['total']})  {_returns(t)}\n"
             f"  상승 {_fmt(t['advancing_pct'], '.1f', '%')} · 5일 상대 {_fmt(t['spread5'], '+.2f', '%p')}"
-            f" · {t['direction']}\n  {t['movers']}")
+            f" · {t['direction']}\n  {movers}")
 
 
 def _market(day, rows, valid, info, directory):
@@ -82,8 +72,17 @@ def _market(day, rows, valid, info, directory):
          f"수익률 중앙값 (1/5/20일)  {_returns(b)}\n"
          "이하 수익률은 1일 / 5일 / 20일 순서입니다. 5일 상대는 전체 분석 종목 중앙값과의 차이입니다."),
     ]
-    for label, group in (("🟢 당일 상승 테마", positive), ("🔴 당일 하락 테마", negative)):
-        blocks.append(label + " · 상위 3개\n" + ("\n".join(map(_theme_detail, group[:3])) or "해당 없음"))
+    def theme_movers(theme):
+        members = [r for r in valid if theme["theme"] in str(r.get("themes") or "").split(" · ")]
+        sign = -1 if theme["median_1d"] >= 0 else 1
+        members.sort(key=lambda r: (sign * r["chg"], r["ticker"]))
+        return ", ".join(f"{r['ticker']} {r['chg']:+.1f}%" for r in members) or "구성 종목 미확인"
+
+    neutral = [t for t in themes if t["median_1d"] == 0]
+    for label, group in (("🟢 당일 상승 테마", positive), ("🔴 당일 하락 테마", negative),
+                         ("⚪ 당일 보합 테마", neutral)):
+        blocks.append(f"{label} · {len(group)}개\n" +
+                      ("\n".join(_theme_detail(t, theme_movers(t)) for t in group) or "해당 없음"))
     by_name = {t["theme"]: t for t in themes}
     focus = [by_name[name] for name in FOCUS if name in by_name]
     if focus:
@@ -94,19 +93,19 @@ def _market(day, rows, valid, info, directory):
             edge = " / ".join(_fmt(x-y, "+.1f") if x is not None and y is not None else "—"
                               for x, y in zip(diffs, base))
             lines.append(f"• {t['theme']}  {edge}  {t['direction']}\n"
-                         f"  당일 {_pct(t['median_1d'])} · {t['movers']}")
+                         f"  당일 {_pct(t['median_1d'])}")
         blocks.append("🧭 관심 테마 상대 수익률 (%p)\n전체 중앙값 대비 1일 / 5일 / 20일\n" + "\n".join(lines))
     for label, cond in (("5일 상승 후 오늘 하락", lambda t: t["median_5d"] > 0 > t["median_1d"]),
                         ("5일 하락 후 오늘 반등", lambda t: t["median_5d"] < 0 < t["median_1d"])):
         found = [t for t in sorted(themes, key=lambda t: -abs(t["median_1d"])) if cond(t)]
         if found:
-            blocks.append(f"{label} · {len(found)}개\n" + ", ".join(t["theme"] for t in found[:4]))
+            blocks.append(f"{label} · {len(found)}개\n" + ", ".join(t["theme"] for t in found))
     return _page(f"📈 1/3  미국장 마감 · 시장과 테마  |  {day}", blocks,
                  f"총 {len(themes)}개 테마 비교 · 괄호는 분석 수/구성 수입니다. 종목은 여러 테마에 포함될 수 있습니다.")
 
 
-def _names(rows, limit=5):
-    return ", ".join(r["ticker"] for r in rows[:limit]) or "해당 없음"
+def _names(rows):
+    return ", ".join(r["ticker"] for r in rows) or "해당 없음"
 
 
 def _turns(r, day):
@@ -214,29 +213,23 @@ def _setups(day, valid):
                 continue
             title = (heading + "\n" if heading and first else "")
             if pattern:
-                count = f"{len(lines)}개 중 상위 5개" if len(lines) > 5 else f"{len(lines)}개"
-                title += f"▸ {pattern} ({count})\n"
-            if not pattern and len(lines) > 5:
-                title = title.rstrip() + f" ({len(lines)}개 중 상위 5개)\n"
-            blocks.append(title + "\n".join(lines[:5]))
+                title += f"▸ {pattern} ({len(lines)}개)\n"
+            elif title:
+                title = title.rstrip() + f" ({len(lines)}개)\n"
+            blocks.append(title + "\n".join(lines))
             first = False
     return _page(f"🎯 2/3  유형별 매수 후보  |  {day}", blocks,
-                 "종목당 대표 유형 1개 · 유형별 상위 5개까지 표시\n거래량은 직전 20거래일 평균 대비 배수입니다.\n전체 목록과 진입·무효화·목표 가격은 CSV에서 확인하세요.")
+                 "종목당 대표 유형 1개 · 조건에 해당하는 종목 전체 표시\n거래량은 직전 20거래일 평균 대비 배수입니다.\n진입·무효화·목표 가격 및 상세 점수는 CSV에서 확인하세요.")
 
 
-def _leaders(name, count, top, valid, direction):
+def _leaders(name, count, ranked):
     if not count:
         return name + " · 해당 없음"
     lines = [f"{name} {count}개 · 등락률순"]
-    for r in top:
+    for r in ranked:
         lines += [f"• {r['ticker']}  {_pct(r['chg'])} · 거래량 {_fmt(r.get('volume_ratio_20'), '.2f', '배')}"
                   f" · 5일 {_pct(r.get('chg_5d'))}",
                   f"  {ACTIONS[r['decision']]} · {_brief(r.get('decision_reason'))} · 20일선 대비 {_pct(r.get('dist_sma20_pct'))}"]
-    if count > 5:
-        sign = -1 if direction == "STRONG" else 1
-        rest = sorted((r for r in valid if r.get("market_direction") == direction),
-                      key=lambda r: (sign*r["chg"], r["ticker"]))[5:20]
-        lines.append("그 외 · " + _names(rest, 15))
     return "\n".join(lines)
 
 
@@ -254,7 +247,7 @@ def _performance(performance, version):
 
 
 def _risk(day, rows, valid, refs):
-    _, leaders, laggards = close_groups(valid)
+    _, leaders, laggards = close_groups(valid, limit=None)
     counts = Counter(r["decision"] for r in valid)
     performance = refs.get("performance", {})
     version = refs.get("insights", {}).get("score_version")
@@ -265,8 +258,8 @@ def _risk(day, rows, valid, refs):
     blocks = [
         " · ".join(f"{label} {counts[action]:,}" for action, label in ACTIONS.items()) +
         "\n강세·약세는 가격 흐름이고, 최종 판단은 종목별 둘째 줄에 표시됩니다.",
-        _leaders("🚀 거래량 동반 강세", *leaders[1:], valid, "STRONG"),
-        _leaders("📉 거래량 동반 약세", *laggards[1:], valid, "WEAK"),
+        _leaders("🚀 거래량 동반 강세", *leaders[1:]),
+        _leaders("📉 거래량 동반 약세", *laggards[1:]),
         ("종가 $5 이상 · 일평균 거래대금 $2천만 이상 · 20일 평균 거래량의 1.5배 이상\n"
          "당일과 5일 등락 방향 일치 · 당일 변동폭 0.5 ATR 이상"),
         "🔄 전 거래일 대비 매수 후보\n" +
@@ -274,21 +267,21 @@ def _risk(day, rows, valid, refs):
         _performance(performance, version),
     ]
     if danger:
-        blocks.append("🚨 위험 판정 중 하락폭 상위\n" + "\n".join(
-            f"• {r['ticker']}  {_pct(r['chg'])} · {_brief(r.get('decision_reason'))}" for r in danger[:5]))
+        blocks.append("🚨 위험 판정 중 하락 종목 · 하락률순\n" + "\n".join(
+            f"• {r['ticker']}  {_pct(r['chg'])} · {_brief(r.get('decision_reason'))}" for r in danger))
     chase = [r for r in valid if r.get("decision_reason") in ("추격 주의", "이격 과열", "급등·거래량 과열")
              and r["chg"] > 0]
     chase.sort(key=lambda r: (-r["chg"], r["ticker"]))
     if chase:
-        blocks.append("⚠️ 상승 중 추격 위험 · 등락률순 최대 5개\n" + "\n".join(
+        blocks.append("⚠️ 상승 중 추격 위험 · 등락률순\n" + "\n".join(
             f"• {r['ticker']}  {_pct(r['chg'])} · {_brief(r['decision_reason'])}"
-            f" · EMA8 이격 {_fmt(r.get('extension_atr'), '+.2f', ' ATR')}" for r in chase[:5]))
+            f" · EMA8 이격 {_fmt(r.get('extension_atr'), '+.2f', ' ATR')}" for r in chase))
     fading = [r for r in valid if r.get("hull_phase") in ("추세 약화", "하락 전환")]
     if fading:
         fading.sort(key=lambda r: (r["chg"], r["ticker"]))
         blocks.append(f"📉 HULL 추세 약화·하락 {len(fading)}개 · 하락률순\n" + "\n".join(
             f"• {r['ticker']}  {_pct(r['chg'])} · " + ("HMA21·55 하락, -DI 우위"
-                if r["hull_phase"] == "하락 전환" else "HMA21 하락, OBV 약화") for r in fading[:5]))
+                if r["hull_phase"] == "하락 전환" else "HMA21 하락, OBV 약화") for r in fading))
     lines = [f"당일 HULL·UTBot 매도 전환 {len(turns)}개 · 하락률순", _names(turns)]
     for key, name in (("macd_cross", "MACD"), ("dmi_cross", "DMI")):
         available = [r for r in valid if r.get(key)]
@@ -305,7 +298,7 @@ def _risk(day, rows, valid, refs):
     restored = sum(r.get("close_source") == "regular_market_close" for r in valid)
     if excluded:
         blocks.append(f"시세 검증 제외 {sum(excluded.values())}개\n" +
-                      " · ".join(f"{labels.get(k, k)} {v}" for k, v in excluded.most_common(5)))
+                      " · ".join(f"{labels.get(k, k)} {v}" for k, v in excluded.most_common()))
     if restored:
         blocks.append(f"정규장 마감 시세로 종가를 복원한 종목 {restored}개 · CSV 종가출처에서 확인")
     return _page(f"📊 3/3  강세·약세와 위험 점검  |  {day}", blocks,

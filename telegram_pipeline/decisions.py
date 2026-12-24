@@ -115,7 +115,7 @@ def annotate_decisions(rows, day, mode="post_close"):
     return result
 
 
-def close_groups(rows):
+def close_groups(rows, limit=5):
     """Rank once per group with deterministic ties for Telegram and the home page."""
     for name, field, match, order in (
         ("매수 검토", "decision", "BUY_CANDIDATE", lambda r: int(r["qbs_rank"])),
@@ -124,7 +124,7 @@ def close_groups(rows):
     ):
         pool = [r for r in rows if r.get(field) == match and r.get("scan_status") != "skipped"]
         pool.sort(key=lambda r: (order(r), r["ticker"]))
-        yield name, len(pool), pool[:5]
+        yield name, len(pool), pool if limit is None else pool[:limit]
 
 
 def snapshot_cards(rows):

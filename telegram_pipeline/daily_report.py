@@ -44,7 +44,7 @@ def changes(day, rows, history, *, version=None):
     added = [t for t in after if t not in before]
     rising = [f"{t} {before[t]}→{i}" for t, i in after.items() if t in before and i < before[t]]
     removed = [f"{t}({reasons.get(t, '대상 제외')})" for t in before if t not in after]
-    return "\n".join(f"{label} · " + ", ".join(group[:5]) for label, group in
+    return "\n".join(f"{label} · " + ", ".join(group) for label, group in
                      (("신규", added), ("순위 상승", rising), ("후보 제외", removed)) if group)
 
 

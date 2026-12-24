@@ -7,10 +7,10 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from scripts.daily_session import daily_target, fallback_target, should_run
+from scripts.daily_session import daily_target, fallback_target, manual_resend_target, should_run
 from scripts.market_clock import NY
 from telegram_pipeline.daily_report import changes, market_lines, daily_summary
-from telegram_pipeline.publisher import previous_close
+from telegram_pipeline.publisher import previous_close, published_close_for_resend
 from telegram_pipeline.sender import send_daily_once
 
 DAY = date(2026, 12, 22)
@@ -57,6 +57,24 @@ class DailySessionTest(unittest.TestCase):
             "telegram_pipeline.publisher.latest_snapshot", return_value=(snapshot, "blob")
         ), self.assertRaisesRegex(RuntimeError, "duplicate"):
             previous_close(DAY)
+
+    def test_explicit_resend_preserves_automatic_guard_and_history(self):
+        branch = f"ops/manual-rescan-{DAY}"
+        self.assertEqual(manual_resend_target(DAY, branch, str(DAY)), DAY)
+        self.assertIsNone(manual_resend_target(DAY, branch, "2026-12-21"))
+        self.assertIsNone(manual_resend_target(DAY, f"ops/close-fallback-{DAY}", str(DAY)))
+        snapshot = dict(market_date=str(DAY), briefing_refs=dict(combined_universe=True,
+                                                                  performance={"days": {str(DAY): []}}))
+        self.assertFalse(should_run(DAY, snapshot))
+        self.assertTrue(should_run(DAY, snapshot, resend=True))
+        with self.assertRaises(RuntimeError):
+            should_run(DAY, None, resend=True)
+        with self.assertRaises(RuntimeError):
+            should_run(DAY, dict(snapshot, market_date="2026-12-21"), resend=True)
+        with patch("telegram_pipeline.publisher.latest_snapshot", return_value=(snapshot, "blob")):
+            self.assertEqual(published_close_for_resend(DAY), {"days": {str(DAY): []}})
+            with self.assertRaises(RuntimeError):
+                published_close_for_resend(date(2026, 12, 23))
 
     def test_overview_is_session_bound_and_optional(self):
         with TemporaryDirectory() as tmp:

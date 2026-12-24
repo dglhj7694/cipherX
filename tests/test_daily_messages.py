@@ -12,7 +12,7 @@ import requests
 from scripts.daily_scan_and_notify import _cross_direction, _send_telegram_if_enabled
 from telegram_pipeline.daily_messages import candidate_fields, daily_messages
 from telegram_pipeline.insights import enrich_close
-from telegram_pipeline.sender import send_daily_once
+from telegram_pipeline.sender import send_daily_once, split_daily_report
 
 DAY = date(2026, 12, 22)
 
@@ -77,8 +77,11 @@ class DailyMessagesTests(TestCase):
         self.assertIn("+3.00% / +2.00% / +12.00%", pages[0])
         self.assertIn("S00", pages[1])
         self.assertIn("S59", pages[2])
-        for page in pages:
-            self.assertLessEqual(len(page.encode("utf-16-le")), 8192)
+        for i, page in enumerate(pages, 1):
+            chunks = split_daily_report(page, str(DAY), i)
+            self.assertTrue(all(len(chunk.encode("utf-16-le")) <= 8192 for chunk in chunks))
+            restored = "".join(chunk.split("\n", 1)[1] for chunk in chunks) if len(chunks) > 1 else chunks[0]
+            self.assertEqual(restored, page)
 
     def test_group_by_setup_once_and_leave_risk_out(self):
         rows = [
@@ -110,18 +113,61 @@ class DailyMessagesTests(TestCase):
             self.assertEqual(part.count(f"• {r['ticker']} —"), 1)
         self.assertNotIn("무효화 19", part)
 
-    def test_each_pattern_has_its_own_limit_and_csv_keeps_the_rest(self):
+    def test_each_pattern_includes_all_matching_tickers(self):
         rows = [row(f"TEST{i}", setup="EMA21 지지 반등", qbs_score=i, decision_reason="신호\n확인")
                 for i in range(9)]
         rows.append(row("NEXT", setup="20일 돌파", qbs_score=1))
         part = daily_messages(DAY, rows, {})[1]
-        self.assertIn("9개 중 상위 5개", part)
+        self.assertIn("9개", part)
+        self.assertNotIn("상위 5개", part)
         self.assertIn("• NEXT —", part)
-        self.assertEqual(part.count("• TEST"), 5)
+        self.assertEqual(part.count("• TEST"), 9)
         self.assertIn("• TEST8 —", part)
-        self.assertNotIn("• TEST0 —", part)
+        self.assertIn("• TEST0 —", part)
         self.assertIn("신호 확인", candidate_fields(rows[0], DAY)["candidate_note"])
         self.assertFalse(candidate_fields(row("STALE", latest_bar_date="2026-12-21"), DAY))
+
+    def test_all_ranked_themes_and_members(self):
+        rows = [row(f"THEME{i:03}", chg=i+1) for i in range(63)]
+        groups = {f"테마{n}": [r["ticker"] for r in rows[n*9:(n+1)*9]] for n in range(7)}
+        info = enrich_close(rows, groups)
+        market = daily_messages(DAY, rows, {"insights": info})[0]
+        for name in groups:
+            self.assertIn(name, market)
+        for r in rows:
+            self.assertIn(r["ticker"], market)
+        self.assertNotIn("상위 3개", market)
+
+    def test_unlimited_risk_and_technical_groups(self):
+        rows = [row(f"R{i:03}", "RISK", chg=-i-1, market_direction="WEAK",
+                    hull_phase="하락 전환", macd_cross="하향", dmi_cross="하향") for i in range(35)]
+        risk = daily_messages(DAY, rows, {})[2]
+        self.assertIn("거래량 동반 약세 35개", risk)
+        self.assertIn("MACD 하향 35개", risk)
+        for r in rows:
+            self.assertIn(r["ticker"], risk)
+            self.assertIn(f"• {r['ticker']}", risk)
+        self.assertNotIn("최대 5개", risk)
+
+    @patch("telegram_pipeline.sender.time.sleep")
+    @patch("telegram_pipeline.sender.requests.post")
+    def test_long_report_sends_every_page_and_csv(self, post, sleep):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stocks.csv"
+            path.write_text("ticker\nABC")
+            long_report = "\n".join(f"• T{i:04} — 🚀" for i in range(1000))
+            accepted = Mock(ok=True, status_code=200)
+            accepted.json.return_value = {"ok": True, "result": {"message_id": 1,
+                "document": {"file_id": "id", "file_size": len(path.read_bytes())}}}
+            post.return_value = accepted
+            send_daily_once("key", "room", ["market", long_report, "risk"], path, str(DAY))
+            bodies = [c.kwargs["data"]["text"] for c in post.call_args_list[:-1]]
+            self.assertEqual(bodies[0], "market")
+            self.assertEqual(bodies[-1], "risk")
+            self.assertGreater(len(bodies), 3)
+            self.assertEqual("".join(b.split("\n", 1)[1] for b in bodies[1:-1]), long_report)
+            self.assertTrue(all(len(b.encode("utf-16-le")) <= 8192 for b in bodies))
+            self.assertTrue(post.call_args_list[-1].args[0].endswith("/sendDocument"))
 
     def test_latest_bar_cross_only(self):
         frame = pd.DataFrame(dict(up=[True, False], down=[False, True]))
@@ -134,7 +180,7 @@ class DailyMessagesTests(TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "stocks.csv"
             path.write_text("ticker\nABC")
-            for bad in (["one"], ["one", "two", ""], ["one", "two", "🚀"*2049]):
+            for bad in (["one"], ["one", "two", ""], ["one", "two", None]):
                 with self.assertRaises(ValueError):
                     send_daily_once("key", "room", bad, path, str(DAY))
             post.assert_not_called()

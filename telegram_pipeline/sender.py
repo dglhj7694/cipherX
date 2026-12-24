@@ -194,15 +194,48 @@ def send_daily_csv(token: str, chat_id: str, csv_path: Path, market_date: str) -
     print(f"[DAILY] Telegram accepted sendDocument bytes={len(content)}", flush=True)
 
 
+def split_daily_report(text: str, market_date: str, section: int) -> list[str]:
+    """Paginate complete text within Telegram's UTF-16 character limit."""
+    if len(text.encode("utf-16-le")) <= 8192:
+        return [text]
+    chunks = []
+    offset = 0
+    while offset < len(text):
+        end = offset
+        units = 0
+        while end < len(text):
+            width = 2 if ord(text[end]) > 0xffff else 1
+            if units + width > 3900:
+                break
+            units += width
+            end += 1
+        if end < len(text):
+            # Prefer complete lines; long ticker lists split on a word boundary.
+            midpoint = offset + (end - offset) // 2
+            newline = text.rfind("\n", midpoint, end)
+            space = text.rfind(" ", midpoint, end)
+            cut = newline if newline >= midpoint else space
+            if cut >= midpoint:
+                end = cut + 1
+        chunks.append(text[offset:end])
+        offset = end
+    return [f"{market_date} · {section}/3 · 연속 {i}/{len(chunks)}\n{chunk}"
+            for i, chunk in enumerate(chunks, 1)]
+
+
 def send_daily_once(token: str, chat_id: str, messages: Iterable[str], csv_path: Path, market_date: str) -> None:
     """Validate all parts before the first POST. Never restart an accepted sequence."""
     parts = list(messages) if not isinstance(messages, str) else []
     if (len(parts) != 3 or not token or not chat_id or csv_path.stat().st_size == 0
-            or any(not isinstance(t, str) or not t.strip() or len(t.encode("utf-16-le")) > 8192 for t in parts)):
+            or any(not isinstance(t, str) or not t.strip() for t in parts)):
         raise ValueError("Invalid daily message bundle or CSV")
-    for index, text in enumerate(parts, 1):
-        print(f"[DAILY] Sending part {index}/3", flush=True)
+    pages = [page for i, text in enumerate(parts, 1) for page in split_daily_report(text, market_date, i)]
+    if any(len(page.encode("utf-16-le")) > 8192 for page in pages):
+        raise ValueError("Telegram pagination preflight failed")
+    print(f"[DAILY] Telegram text pages={len(pages)}", flush=True)
+    for index, text in enumerate(pages, 1):
+        print(f"[DAILY] Sending part {index}/{len(pages)}", flush=True)
         _daily_post(token, "sendMessage", {"chat_id": chat_id, "text": text})
-        print(f"[DAILY] Telegram accepted sendMessage {index}/3", flush=True)
+        print(f"[DAILY] Telegram accepted sendMessage {index}/{len(pages)}", flush=True)
         time.sleep(1.1)
     send_daily_csv(token, chat_id, csv_path, market_date)
