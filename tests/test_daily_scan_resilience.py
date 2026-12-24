@@ -290,6 +290,9 @@ class DailyScanResilienceTests(unittest.TestCase):
             self.assertIn(f'- cron: "{cron}"\n      timezone: "America/New_York"', workflow_text)
         self.assertIn("      - 'ops/close-fallback-*'", workflow_text)
         self.assertIn("      - '.github/close-fallback-trigger.txt'", workflow_text)
+        self.assertIn("      - 'ops/manual-rescan-*'", workflow_text)
+        self.assertIn("      - '.github/manual-rescan-trigger.txt'", workflow_text)
+        self.assertIn("--skip-digest-publish --resend-published-close", workflow_text)
         self.assertNotIn("schedule_guard", workflow_text)
         self.assertIn("workflow_dispatch:", workflow_text)
 

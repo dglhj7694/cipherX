@@ -31,7 +31,7 @@ from telegram_pipeline.insights import PLAN_FIELDS, enrich_close, profile_health
 from telegram_pipeline.outcomes import track, watch_sample
 from telegram_pipeline.events import read_events
 from telegram_pipeline.setups import close_features
-from telegram_pipeline.publisher import previous_close
+from telegram_pipeline.publisher import previous_close, published_close_for_resend
 from telegram_pipeline.daily_report import daily_summary
 from telegram_pipeline.daily_messages import candidate_fields, daily_messages, MESSAGE_KEYS
 from telegram_pipeline.sender import send_daily_once
@@ -3395,6 +3395,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--run-stamp", default="", help="Shared batch id for shard/merge grouping")
     parser.add_argument("--skip-digest-publish", action="store_true", help="Skip publishing the post-close digest JSON")
+    parser.add_argument("--resend-published-close", action="store_true",
+                        help="Explicitly rescan/resend only the same published close without republishing")
     parser.add_argument(
         "--universe-profile",
         default="default",
@@ -3412,7 +3414,12 @@ def parse_args() -> argparse.Namespace:
         default="",
         help="pre_market 모드: 이전 post_close 스캔 결과를 로드할 디렉토리",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.resend_published_close and (
+        not args.skip_digest_publish or not args.combine_final_dirs or args.scan_mode != "post_close"
+    ):
+        parser.error("--resend-published-close requires post-close combined mode and --skip-digest-publish")
+    return args
 
 
 # ---------------------------------------------------------------------------
@@ -3904,7 +3911,12 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     if publish_enabled and os.getenv("DAILY_MARKET_DATE") and not args.skip_telegram:
         if not all(os.getenv(key, "").strip() for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")):
             raise RuntimeError("Missing Telegram settings. No report published.")
-    previous, blob = previous_close(latest_session_date) if publish_enabled else ({}, None)
+    if getattr(args, "resend_published_close", False):
+        if publish_enabled or not os.getenv("DAILY_MARKET_DATE"):
+            raise RuntimeError("Manual resend requires explicit session and disabled digest publication")
+        previous, blob = published_close_for_resend(latest_session_date), None
+    else:
+        previous, blob = previous_close(latest_session_date) if publish_enabled else ({}, None)
     insights["profiles"] = profile_health(artifacts, latest_session_date, previous.get("profile_sizes", {}))
     performance = track(latest_session_date, insights.get("plans", []), previous, watch=watch_sample(csv_rows))
     performance["profile_sizes"] = {h["profile"]: h["count"] for h in insights["profiles"]}

@@ -14,9 +14,16 @@ on:
   push:
     branches:
       - 'ops/close-fallback-*'
+      - 'ops/manual-rescan-*'
     paths:
       - '.github/close-fallback-trigger.txt'
+      - '.github/manual-rescan-trigger.txt'
   workflow_dispatch:
+    inputs:
+      resend_published:
+        description: 'Explicitly rescan and send the already-published close (no republish)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,6 +41,7 @@ jobs:
     outputs:
       run: ${{ steps.clock.outputs.run }}
       market_date: ${{ steps.clock.outputs.market_date }}
+      resend: ${{ steps.clock.outputs.resend }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,6 +51,7 @@ jobs:
       - id: clock
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RESEND_PUBLISHED: ${{ inputs.resend_published }}
         run: python -m scripts.daily_session
 
   market_briefing:
@@ -336,13 +345,22 @@ jobs:
       - name: Combine universes, publish digest, and notify
         env:
           DAILY_BRIEFING_DIR: artifacts/daily_scan_combined/briefing
+          RESEND_PUBLISHED: ${{ needs.market_session.outputs.resend }}
         run: |
+          args=()
+          if [[ "$RESEND_PUBLISHED" == "true" ]]; then
+            if [[ "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+              echo "Manual resend must use a new explicit request, not a rerun."
+              exit 1
+            fi
+            args+=(--skip-digest-publish --resend-published-close)
+          fi
           python -m scripts.daily_scan_and_notify \
             --out-dir artifacts/daily_scan_combined/final \
             --combine-final-dirs \
               artifacts/daily_scan_combined/default \
               artifacts/daily_scan_combined/russell2000 \
-            --run-stamp "$RUN_STAMP"
+            --run-stamp "$RUN_STAMP" "${args[@]}"
 
       - name: Upload combined artifacts
         if: always()
