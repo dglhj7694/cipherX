@@ -1,6 +1,7 @@
 """One daily scan per completed NYSE session, including delayed schedule events."""
 from datetime import date, datetime, time, timedelta
 import os
+from pathlib import Path
 
 from scripts.market_clock import NY, last_close
 from telegram_pipeline.publisher import latest_snapshot
@@ -17,6 +18,15 @@ def daily_target(at, manual=False):
     if now.date() == day + timedelta(days=1) and now.time() < time(9, 30):
         return day
     return None
+
+
+def fallback_target(day, branch, marker):
+    """A watchdog push may only recover the exact currently eligible session."""
+    if day is None:
+        return None
+    if branch != f"ops/close-fallback-{day.isoformat()}":
+        return None
+    return day if marker.strip() == day.isoformat() else None
 
 
 def should_run(day, snapshot):
@@ -36,7 +46,14 @@ def should_run(day, snapshot):
 
 def main():
     now = datetime.now(NY)
-    day = daily_target(now, os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch")
+    event = os.getenv("GITHUB_EVENT_NAME")
+    day = daily_target(now, event == "workflow_dispatch")
+    if event == "push":
+        marker = Path(".github/close-fallback-trigger.txt")
+        day = fallback_target(
+            day, os.getenv("GITHUB_REF_NAME", ""),
+            marker.read_text(encoding="utf-8") if marker.is_file() else "",
+        )
     snapshot, sha = latest_snapshot() if day else ({}, "")
     run = should_run(day, snapshot if sha else None)
     state = "scan" if run else "already published" if day else "outside delivery window"

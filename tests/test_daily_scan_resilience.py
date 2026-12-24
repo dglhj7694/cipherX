@@ -285,8 +285,11 @@ class DailyScanResilienceTests(unittest.TestCase):
 
     def test_daily_scan_workflow_uses_new_york_time(self):
         workflow_text = Path(".github/workflows/daily_scan_notify.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow_text.count("- cron:"), 1)
-        self.assertIn('- cron: "15 16 * * 1-5"\n      timezone: "America/New_York"', workflow_text)
+        self.assertEqual(workflow_text.count("- cron:"), 3)
+        for cron in ("15 16 * * 1-5", "17 17 * * 1-5", "17 18 * * 1-5"):
+            self.assertIn(f'- cron: "{cron}"\n      timezone: "America/New_York"', workflow_text)
+        self.assertIn("      - 'ops/close-fallback-*'", workflow_text)
+        self.assertIn("      - '.github/close-fallback-trigger.txt'", workflow_text)
         self.assertNotIn("schedule_guard", workflow_text)
         self.assertIn("workflow_dispatch:", workflow_text)
 
