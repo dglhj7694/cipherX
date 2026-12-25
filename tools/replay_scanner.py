@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from scripts.daily_scan_and_notify import _run_post_close_combined
+from telegram_pipeline.sender import split_daily_report
 from telegram_pipeline.decisions import entry_block, price_error
 
 
@@ -45,10 +46,13 @@ def replay(root, out):
     assert refs["expected_order"] == ["01_market", "02_setups", "03_risk", "csv"]
     assert len(messages) == 3
     for i, (key, text) in enumerate(zip(refs["expected_order"][:3], messages), 1):
-        assert f"{i}/3" in text and str(day) in text and len(text.encode("utf-16-le")) <= 8192
+        assert f"{i}/3" in text and str(day) in text
+        parts = split_daily_report(text, str(day), i)
+        assert parts and all(len(part.encode("utf-16-le")) <= 8192 for part in parts)
+        assert all(line in "\n".join(parts) for line in text.splitlines() if line.startswith("• "))
         assert (out / f"telegram_{key}_{stamp}_combined_merged.txt").read_text(encoding="utf-8") == text
     assert f"최종 매수 검토 {len(buys)}개" in messages[1]
-    assert all(f"• {symbol} " in messages[1] for symbol in tickers[:5])
+    assert all(f"• {symbol} " in messages[1] for symbol in tickers)
     stats["message_lengths"] = list(map(len, messages))
     info = read(out / "insights.json")
     perf = read(out / "performance.json")
@@ -83,6 +87,7 @@ def replay(root, out):
         assert all(lists[t][0].startswith("매수 검토 · ") for t in tickers)
         shown = [line[2:].split(" — ", 1) for line in messages[1].splitlines() if line.startswith("• ")]
         assert len({t for t, _ in shown}) == len(shown)
+        assert {t for t, _ in shown} == set(lists)
         assert all(reason and lists[t][1] == reason for t, reason in shown)
         print("LISTS", len(lists), len(shown), Counter(group for group, _ in lists.values()))
     assert len(rows) == len(set(r["ticker"] for r in rows)) == digest["universe_count"]

@@ -63,6 +63,8 @@ SIGNAL_DEFS: dict[str, TechnicalSignalDef] = {
     "ADX_Momentum_Buy": TechnicalSignalDef("ADX점화", 1.8, BUCKET_TREND_TURN),
     "MACD_Cross_Buy": TechnicalSignalDef("MACD매수교차", 1.6, BUCKET_TREND_TURN),
     "MACD_Zero_Cross_Buy": TechnicalSignalDef("MACD0상향", 1.8, BUCKET_TREND_TURN),
+    "StochSlow_Cross_Buy": TechnicalSignalDef("Stoch Slow", 1.0, BUCKET_REVERSAL_EARLY),
+    "SuperTrend_Buy": TechnicalSignalDef("SuperTrend", 1.5, BUCKET_TREND_TURN),
     "StochRSI_Cross_Buy": TechnicalSignalDef("StRSI매수", 1.0, BUCKET_REVERSAL_EARLY),
     "Stoch_RSI_Buy": TechnicalSignalDef("StRSI매수", 1.0, BUCKET_REVERSAL_EARLY),
     "Stoch_Oversold": TechnicalSignalDef("Stoch과매도", 0.7, BUCKET_REVERSAL_EARLY),
@@ -129,6 +131,8 @@ HARD_SELL_SIGNAL_KEYS = {
 
 RISK_SELL_SIGNAL_KEYS = {
     "DMI_Cross_Bear": "dmi_bear",
+    "StochSlow_Cross_Sell": "stoch_slow_sell",
+    "SuperTrend_Sell": "supertrend_sell",
     "MACD_Zero_Cross_Sell": "macd_zero_sell",
     "MACD_Cross_Sell": "macd_sell",
     "TK_Cross_Bear": "tk_bear",
@@ -189,24 +193,30 @@ def _parse_detected_signals(raw_value: Any) -> list[Mapping[str, Any]]:
     return []
 
 
+def _in_sessions(stamp, target_date):
+    from scripts.market_clock import sessions
+    return stamp in {end.date() for _, end in sessions(target_date)[-TECHNICAL_BUY_RECENT_WINDOW:]}
+
+
 def _is_recent_item(item: Mapping[str, Any], target_date: date) -> bool:
+    stamp = parse_iso_date(item.get("date"))
+    if stamp and stamp > target_date:
+        return False
     days_raw = item.get("days_ago")
     if days_raw is not None:
         days = int(safe_float(days_raw, default=999.0))
-        return 0 <= days <= TECHNICAL_BUY_RECENT_WINDOW
+        return 0 <= days < TECHNICAL_BUY_RECENT_WINDOW
     item_date = parse_iso_date(item.get("date"))
     if item_date is None:
         return True
-    days = (target_date - item_date).days
-    return 0 <= days <= TECHNICAL_BUY_RECENT_WINDOW
+    return _in_sessions(item_date, target_date)
 
 
 def _recent_date_field(row: Mapping[str, Any], key: str, target_date: date) -> bool:
     item_date = parse_iso_date(row.get(key))
     if item_date is None:
         return False
-    days = (target_date - item_date).days
-    return 0 <= days <= TECHNICAL_BUY_RECENT_WINDOW
+    return _in_sessions(item_date, target_date)
 
 
 def _has_latest_bar(row: Mapping[str, Any], target_date: date) -> bool:
@@ -236,7 +246,10 @@ def _detected_signal_hits(row: Mapping[str, Any], target_date: date) -> tuple[di
     hard_sells: list[str] = []
     risk_sells: list[str] = []
 
-    for item in _parse_detected_signals(row.get("detected_signals")):
+    items = _parse_detected_signals(row.get("detected_signals"))
+    # Keep the experimental observations out of the production taxonomy.
+    items = [*items, *_parse_detected_signals(row.get("cluster_events"))]
+    for item in items:
         if not _is_recent_item(item, target_date):
             continue
         key = str(item.get("key") or "").strip()

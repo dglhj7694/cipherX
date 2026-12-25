@@ -46,6 +46,7 @@ from localization import (
     localize_judgment_label,
     localize_signal,
 )
+from signal_clusters import cluster_snapshot
 from scanner_csv import (
     CORE_SIGNAL_GROUP as SCANNER_CORE_SIGNAL_CFG,
     build_detected_signal_payload,
@@ -1451,7 +1452,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
                 "dir": str(item.get("dir", "neutral")),
                 "tier": int(item.get("tier", 9) or 9),
                 "date": str(item.get("date_short", "")),
-                "days_ago": int(item.get("days_ago", 99) or 99),
+                "days_ago": int(item["days_ago"]) if item.get("days_ago") is not None else 99,
             }
             for item in detected_payload.get("combo_items", [])
         ]
@@ -1463,7 +1464,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
                 "dir": str(item.get("dir", "neutral")),
                 "date": str(item.get("date_short", "")),
                 "date_iso": str(item.get("date", "")),
-                "days_ago": int(item.get("days_ago", 99) or 99),
+                "days_ago": int(item["days_ago"]) if item.get("days_ago") is not None else 99,
                 "key": str(item.get("key", "")),
             }
             for item in detected_payload.get("transition_items", [])
@@ -1705,6 +1706,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
             "detected_signal_total_count": int(detected_payload.get("detected_signal_total_count", 0) or 0),
             "detected_buy_signal_latest_date": str(detected_payload.get("detected_buy_signal_latest_date", "없음")),
             "detected_signal_latest_date": str(detected_payload.get("detected_signal_latest_date", "없음")),
+            **cluster_snapshot(frame),
             "detected_signals": list(detected_payload.get("all_items", [])),
             "watch_buy_plus": watch_buy_plus,
             "buy_combo_present": buy_combo_present,

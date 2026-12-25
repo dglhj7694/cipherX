@@ -21,6 +21,14 @@ def signals(rows, day):
         if r.get("quality_checked") is not True or price_error(r, day):
             continue
         decision = r.get("decision")
+        if decision in ("BUY_CANDIDATE", "WATCH", "WAIT", "RISK") and "cluster_first" in r:
+            count = r.get("cluster_1d", 0)
+            if count:
+                yield ticker, ("cluster-v1", decision, "당일 1종" if count == 1 else "당일 2종 이상")
+            if r["cluster_first"] is True:
+                yield ticker, ("cluster-v1", decision, "5일 3종 첫 도달")
+                regime = "방어" if r.get("defensive") else "일반"
+                yield ticker, ("cluster-v1", decision, f"5일 3종 · {regime} · {r['cluster_sequence']}")
         if decision not in ("BUY_CANDIDATE", "WATCH"):
             continue
         version = r.get("score_version") or "legacy"
