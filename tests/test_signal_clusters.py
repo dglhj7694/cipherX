@@ -130,3 +130,32 @@ def test_filters_and_no_lookahead():
     for name in ["5일 3종 첫 도달", "당일 2종 이상"]:
         assert apply_scan_filter([{}, row], name) == [row]
     pd.testing.assert_frame_equal(signal_timeline(f).iloc[:9], signal_timeline(f.iloc[:9]))
+
+
+def test_home_supplement_is_optional_and_date_bound():
+    from unittest.mock import patch
+    from app_ui.pages import home_page as home
+    at = AppTest.from_string("""
+from datetime import date
+from unittest.mock import patch
+from app_ui.pages import home_page as home
+from types import SimpleNamespace
+import streamlit as st
+with patch.object(home, 'last_close', return_value=date(2026,12,23)), \
+     patch.object(home, '_build_telegram_board_rows', return_value=[]), \
+     patch.object(home, '_board_missing_metric_tickers', return_value=['TEST']), \
+     patch.object(home, '_fetch_board_market_metric_lookup', return_value={}) as lookup:
+    for day in ['2026-12-22','2026-12-23']:
+        home._render_telegram_visual_board(SimpleNamespace(market_date=day), on_select_ticker=lambda _: None)
+    st.text(str(lookup.call_count))
+""").run(timeout=30)
+    assert not at.exception and len(at.toggle) == 1 and at.text[0].value == "0"
+    at.toggle[0].set_value(True).run()
+    assert not at.exception and at.text[0].value == "1"
+    bars = pd.DataFrame({"Close": [100, 110, 999]}, index=pd.date_range("2026-12-22", periods=3))
+    home._fetch_board_market_metric_lookup.clear()
+    with patch("yfinance.download", return_value=bars):
+        lookup = home._fetch_board_market_metric_lookup(("TEST",), "2026-12-23")
+        assert lookup["TEST"]["price"] == 110
+        assert not home._fetch_board_market_metric_lookup(("TEST",), "2026-12-28")
+    home._fetch_board_market_metric_lookup.clear()

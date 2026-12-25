@@ -1178,7 +1178,7 @@ def _yfinance_symbol(ticker: str) -> str:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dict[str, float]]:
+def _fetch_board_market_metric_lookup(tickers: tuple[str, ...], market_date: str) -> dict[str, dict[str, float]]:
     symbols = [str(ticker or "").strip().upper() for ticker in tickers if str(ticker or "").strip()]
     if not symbols:
         return {}
@@ -1190,9 +1190,11 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
 
     yf_to_ticker = {_yfinance_symbol(ticker): ticker for ticker in symbols}
     try:
+        as_of = pd.Timestamp(market_date)
         data = yf.download(
             list(yf_to_ticker),
-            period="18mo",
+            start=(as_of - pd.DateOffset(months=18)).date().isoformat(),
+            end=(as_of + pd.Timedelta(days=1)).date().isoformat(),
             interval="1d",
             group_by="ticker",
             auto_adjust=False,
@@ -1204,6 +1206,14 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
     if data is None or getattr(data, "empty", True):
         return {}
 
+    def metrics_at_close(frame):
+        if "Close" not in frame or not isinstance(frame.index, pd.DatetimeIndex):
+            return {}
+        frame = frame.loc[frame.index.date <= as_of.date()].sort_index()
+        if frame.empty or frame.index[-1].date() != as_of.date() or pd.isna(frame["Close"].iloc[-1]):
+            return {}
+        return _board_metrics_from_history_frame(frame)
+
     result: dict[str, dict[str, float]] = {}
     if len(yf_to_ticker) == 1:
         ticker = next(iter(yf_to_ticker.values()))
@@ -1214,7 +1224,7 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
                 frame = data[yf_symbol]
             except Exception:
                 pass
-        metrics = _board_metrics_from_history_frame(frame)
+        metrics = metrics_at_close(frame)
         if metrics:
             result[ticker] = metrics
         return result
@@ -1230,7 +1240,7 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
             frame = data[yf_symbol]
         except Exception:
             continue
-        metrics = _board_metrics_from_history_frame(frame)
+        metrics = metrics_at_close(frame)
         if metrics:
             result[ticker] = metrics
     return result
@@ -1525,8 +1535,11 @@ def _telegram_board_overview_html(rows: list[dict[str, Any]], filter_label: str)
 def _render_telegram_visual_board(digest: TelegramDigest, *, on_select_ticker: Callable[[str], None]) -> None:
     rows = _build_telegram_board_rows(digest)
     missing_metric_tickers = _board_missing_metric_tickers(rows)
-    if missing_metric_tickers:
-        market_metric_lookup = _fetch_board_market_metric_lookup(tuple(missing_metric_tickers))
+    if (missing_metric_tickers and digest.market_date == last_close(datetime.now(NY)).isoformat()
+            and st.toggle(f"누락 지표 추가 조회 · {len(missing_metric_tickers)}종목",
+                          key=f"board_supplement_{digest.market_date}",
+                          help="보고서 기준일까지의 일봉을 추가로 가져옵니다. 조회에 시간이 걸릴 수 있습니다.")):
+        market_metric_lookup = _fetch_board_market_metric_lookup(tuple(missing_metric_tickers), digest.market_date)
         if market_metric_lookup:
             rows = _build_telegram_board_rows(digest, market_metric_lookup=market_metric_lookup)
     if not rows:
