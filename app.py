@@ -235,7 +235,7 @@ def analyze(ticker, chart_days=252, refresh=False):
             prompt_builder=build_prompt_text,
         )
         meta = response.meta.to_dict() if response.meta else None
-        return response.chart_json, None, response.prompt_text, meta, response.audit
+        return response.chart_json, response.chart_frame, response.prompt_text, meta, response.audit
     except Exception as e:
         import traceback
         print(f"[ERR]{ticker}:\n{traceback.format_exc()}")
@@ -3119,7 +3119,11 @@ else:
                         allow_plan_save=True,
                     )
                 else:
-                    with st.expander(f"{msg.get('ticker', '')} 지난 분석", expanded=False):
+                    previous = st.expander(f"{msg.get('ticker', '')} 지난 분석", expanded=False,
+                                           key=f"past_analysis_{i}", on_change="rerun")
+                    if not previous.open:
+                        continue
+                    with previous:
                         render_analysis_message(
                             msg,
                             key_prefix=f"analysis_{i}_{msg.get('ticker', 'na')}",
@@ -3189,8 +3193,8 @@ else:
                 st.write("2. 가격 데이터와 객관 지표를 계산할 준비를 합니다.")
                 status.update(label=f"DATA FEED ESTABLISHED · {tv}", state="running", expanded=True)
                 st.write("3. 가격 데이터, 기술 지표, 시그널, 차트 메타데이터를 계산합니다.")
-                fj, lab_fj, phist, meta, audit = analyze(tv, chart_days, refresh)
-                if fj and meta:
+                fj, chart_frame, phist, meta, audit = analyze(tv, chart_days, refresh)
+                if (chart_frame is not None or fj) and meta:
                     act = meta.get('action_label', '')
                     es  = meta.get('ensemble_score', 0)
                     meta.pop("ai_signal_assisted", None)
@@ -3204,7 +3208,7 @@ else:
                 else:
                     prompt = None
                     status.update(label=f"SIGNAL BUILD FAILED · {tv}", state="error")
-            if fj:
+            if (chart_frame is not None or fj) and meta:
                 syn  = meta.get('reversal_synergy', 0)
                 pred = meta.get('prediction_boost', 0)
                 content = f"**{tv}** - **{meta.get('action_label', '')}**\n💬 {meta.get('judgment_reason', '')}"
@@ -3231,7 +3235,7 @@ else:
                     "role": "assistant", "type": "analysis",
                     "ticker": tv, "content": content,
                     "analyzed_at": datetime.now().isoformat(timespec="seconds"),
-                    "fig_json": fj, "indicator_lab_json": lab_fj, "meta": meta, "prompt": prompt, "audit": audit,
+                    "fig_json": fj, "chart_frame": chart_frame, "meta": meta, "prompt": prompt, "audit": audit,
                 }))
                 st.rerun()
             else:

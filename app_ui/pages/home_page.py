@@ -11,6 +11,7 @@ import requests
 import streamlit as st
 
 from scripts.market_clock import NY, last_close
+from telegram_pipeline.cluster_report import portable_html
 from telegram_pipeline.contracts import TelegramCandidate, TelegramDigest, TelegramSection
 from telegram_pipeline.aggressive_next_day_ranker import AGGRESSIVE_NEXT_DAY_SECTION_KEYS
 from telegram_pipeline.early_reversal_ranker import EARLY_REVERSAL_KEY
@@ -2582,6 +2583,24 @@ def _render_telegram_message_board(
         _render_digest_html(cards)
         st.caption("각 목록은 상위 5개까지 표시합니다. 등락률은 전일 대비, 거래량은 20일 평균 대비입니다. "
                    "강세와 약세는 가격 흐름이며 매수 검토에는 별도의 위험 심사를 적용합니다.")
+    clusters = digest.briefing_refs.get("cluster_report") or {}
+    if clusters.get("measured") and clusters.get("day") == digest.market_date:
+        with st.expander(f"5일 내 3종 첫 도달 · {len(clusters['items'])}개", on_change="rerun") as panel:
+            if panel.open:
+                st.caption(f"집계 {clusters['measured']:,} / 유효 {clusters['valid']:,}개 · 별도 관찰 통계입니다. "
+                           "매수 검토는 최종 판정을 확인하세요.")
+                st.download_button("휴대용 신호 보고서 저장", portable_html(clusters).encode("utf-8"),
+                                   f"cipherX_signals_{digest.market_date}.html", "text/html")
+                if clusters["items"]:
+                    items = {x["ticker"]: x for x in clusters["items"]}
+                    t = st.selectbox("첫 도달 종목 검색", list(items), key="cluster_lookup")
+                    item = items[t]
+                    st.write(f"{item['state']} · {item['reason']}")
+                    st.text(item["sequence"])
+                    if item["sell"]:
+                        st.warning("최근 5일 매도 신호 · " + item["sell"])
+                    if st.button("개별 차트 열기", key="open_cluster_chart"):
+                        on_select_ticker(t)
     _render_close_insights(digest.briefing_refs)
     _render_telegram_visual_board(digest, on_select_ticker=on_select_ticker)
 

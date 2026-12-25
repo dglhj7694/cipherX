@@ -10,6 +10,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from app_ui.components.signal_chart import show_chart, show_study
 from app_ui.components.beginner_trade_guide import render_beginner_trade_guide
 from company_details import render_company_details
 from chart import load_chart_figure, serialize_chart_figure
@@ -4798,6 +4799,7 @@ def render_audit_panel(audit):
     bias_mode_label = _bias_mode_label(audit.get("bias_mode"))
     simulation_summary = audit.get("simulation_summary", {})
     method_note = (
+        "신호 다음 거래일 시가 진입 · 만기 종가 청산. 별도 모의 계좌는 종가 기준입니다. "
         f"\uCD5C\uADFC {_safe_int(summary.get('lookback_bars', 0))}\uBD09 \uAE30\uC900\uC73C\uB85C "
         f"{', '.join(str(h) for h in horizons)}\uBD09 \uD6C4 \uC218\uC775\uB960\uACFC SPY/QQQ \uB300\uBE44 \uBC29\uD5A5 \uCD08\uACFC\uC218\uC775\uC744 \uBE44\uAD50\uD588\uC2B5\uB2C8\uB2E4. "
         "\uB3D9\uC2DC\uC5D0 10bp \uBE44\uC6A9\uC744 \uC801\uC6A9\uD55C \uB2E8\uC21C \uC5D0\uD000\uD2F0 \uD504\uB85D\uC2DC\uB85C \uC21C\uC218\uC775, MDD, \uD68C\uC804\uC728\uB3C4 \uD568\uAED8 \uBD05\uB2C8\uB2E4."
@@ -4973,9 +4975,10 @@ def render_analysis(msg, key_prefix="analysis", allow_plan_save=False):
     meta = msg.get("meta")
     fig_json = msg.get("fig_json")
     audit = msg.get("audit")
+    frame = msg.get("chart_frame")
     if meta:
         render_price_header(meta, key_prefix=key_prefix)
-    if not (meta or fig_json):
+    if not (meta or fig_json or frame is not None):
         return
 
     tab_beginner, tab_chart, tab_judgment, tab_layers, tab_strategies, tab_startup9, tab_audit, tab_company = st.tabs(
@@ -4988,65 +4991,82 @@ def render_analysis(msg, key_prefix="analysis", allow_plan_save=False):
             "Startup9 강세확인",
             "성과/검증",
             "\uAE30\uC5C5 \uC815\uBCF4",
-        ]
+        ], key=f"{key_prefix}_tabs", on_change="rerun",
     )
 
-    with tab_beginner:
-        if meta:
-            render_beginner_trade_guide(
-                meta,
-                audit=audit,
-                key_prefix=f"{key_prefix}_beginner",
-                allow_plan_save=bool(allow_plan_save),
-            )
-
-    with tab_chart:
-        if fig_json:
-            try:
-                fig = load_chart_figure(fig_json)
-            except Exception:
-                fig = None
-                st.warning("차트 데이터를 안전하게 복원하지 못했습니다. 티커를 다시 분석하면 해결되는 경우가 많습니다.")
-            if fig is not None:
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True,
-                    theme=None,
-                    config={"displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"]},
-                    key=f"{key_prefix}_price_chart",
+    if getattr(tab_beginner, "open", True):
+        with tab_beginner:
+            if meta:
+                render_beginner_trade_guide(
+                    meta,
+                    audit=audit,
+                    key_prefix=f"{key_prefix}_beginner",
+                    allow_plan_save=bool(allow_plan_save),
                 )
+
+    if getattr(tab_chart, "open", True):
+        with tab_chart:
+            if frame is not None:
+                show_chart(frame, (meta or {}).get("ticker", ""), key_prefix)
+                if meta:
+                    with st.expander("지표 세부값과 차트 요약", key=f"{key_prefix}_summary", on_change="rerun") as panel:
+                        if panel.open:
+                            render_chart_indicator_snapshot(meta, key_prefix=f"{key_prefix}_indicator_snapshot")
+                            render_chart_summary_section(meta)
+            elif fig_json:
+                try:
+                    fig = load_chart_figure(fig_json)
+                except Exception:
+                    fig = None
+                    st.warning("차트 데이터를 안전하게 복원하지 못했습니다. 티커를 다시 분석하면 해결되는 경우가 많습니다.")
+                if fig is not None:
+                    st.plotly_chart(
+                        fig,
+                        use_container_width=True,
+                        theme=None,
+                        config={"displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"]},
+                        key=f"{key_prefix}_price_chart",
+                    )
+                if meta:
+                    render_chart_indicator_snapshot(meta, key_prefix=f"{key_prefix}_indicator_snapshot")
+                if meta:
+                    render_chart_summary_section(meta)
+
+    if getattr(tab_judgment, "open", True):
+        with tab_judgment:
             if meta:
-                render_chart_indicator_snapshot(meta, key_prefix=f"{key_prefix}_indicator_snapshot")
+                render_judgment_card(meta)
+                st.markdown("<div class='sigl-stack-gap'></div>", unsafe_allow_html=True)
+                render_committee_panel_clean(meta)
+                st.markdown("<div class='sigl-stack-gap sigl-stack-gap--lg'></div>", unsafe_allow_html=True)
+                render_leading_lagging(meta)
+                render_indicator_help()
+
+    if getattr(tab_layers, "open", True):
+        with tab_layers:
             if meta:
-                render_chart_summary_section(meta)
+                render_10layer_bars_clean(meta, html_key=f"{key_prefix}_10layer")
 
-    with tab_judgment:
-        if meta:
-            render_judgment_card(meta)
-            st.markdown("<div class='sigl-stack-gap'></div>", unsafe_allow_html=True)
-            render_committee_panel_clean(meta)
-            st.markdown("<div class='sigl-stack-gap sigl-stack-gap--lg'></div>", unsafe_allow_html=True)
-            render_leading_lagging(meta)
-            render_indicator_help()
+    if getattr(tab_strategies, "open", True):
+        with tab_strategies:
+            if meta:
+                render_combined_scans(meta)
 
-    with tab_layers:
-        if meta:
-            render_10layer_bars_clean(meta, html_key=f"{key_prefix}_10layer")
+    if getattr(tab_startup9, "open", True):
+        with tab_startup9:
+            if meta:
+                _render_startup9_confirm_tab(meta)
 
-    with tab_strategies:
-        if meta:
-            render_combined_scans(meta)
+    if getattr(tab_audit, "open", True):
+        with tab_audit:
+            if frame is not None:
+                show_study(frame, key_prefix)
+            render_audit_panel(audit)
 
-    with tab_startup9:
-        if meta:
-            _render_startup9_confirm_tab(meta)
-
-    with tab_audit:
-        render_audit_panel(audit)
-
-    with tab_company:
-        if meta:
-            render_company_details(meta["ticker"], key_prefix=f"{key_prefix}_company")
+    if getattr(tab_company, "open", True):
+        with tab_company:
+            if meta:
+                render_company_details(meta["ticker"], key_prefix=f"{key_prefix}_company")
 
 
 

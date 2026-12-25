@@ -16,4 +16,5 @@ class AnalysisWorkflow:
             prompt_text=artifacts.prompt_text,
             audit=artifacts.audit,
             ai_result=None,
+            chart_frame=getattr(artifacts, "display_frame", None),
         )

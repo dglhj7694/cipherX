@@ -408,6 +408,8 @@ def compute_indicators(df):
             spy_score+=np.where(spy_ma20_ready&spy_ma50_ready&(spy_ma20>spy_ma50),1,np.where(spy_ma20_ready&spy_ma50_ready&(spy_ma20<spy_ma50),-1,0))
             spy_score+=np.where(spy_ma50_ready&spy_ma200_ready&(spy_ma50>spy_ma200),1,np.where(spy_ma50_ready&spy_ma200_ready&(spy_ma50<spy_ma200),-1,0))
             spy_score+=np.where(spr>0,1,np.where(spr<0,-1,0))
+            df['SPY_Observed']=spy['Close'].reindex(c.index).notna()
+            df['SPY_Open']=spy['Open'].reindex(c.index) if 'Open' in spy else np.nan
             df['SPY_Close']=spc;df['SPY_MA20']=spy_ma20;df['SPY_MA50']=spy_ma50;df['SPY_MA200']=spy_ma200;df['SPY_Drawdown_20']=spy_dd20.fillna(0);df['SPY_Trend_Score']=spy_score
             df['SPY_Risk_On']=(spy_score>=JT.MARKET_SCORE_TREND_ON)&spy_ma50_ready&spy_ma200_ready&(spc>spy_ma50)&(spy_ma50>spy_ma200)&(spr>=0)
             df['SPY_Risk_Off']=(spy_score<=JT.MARKET_SCORE_TREND_OFF)&spy_ma50_ready&spy_ma200_ready&(spc<spy_ma50)&(spy_ma50<spy_ma200)&(spy_dd20<=-0.04)
@@ -417,6 +419,8 @@ def compute_indicators(df):
             breadth_score=pd.Series(0.,index=sc_.index)
             if not qqq.empty:
                 qqqc=qqq['Close'].reindex(sc_.index,method='ffill');qqq_ret20=qqqc.pct_change(20,fill_method=None).fillna(0);qqq_rs20=qqq_ret20-spr
+                df['QQQ_Observed']=qqq['Close'].reindex(c.index).notna()
+                df['QQQ_Open']=qqq['Open'].reindex(c.index) if 'Open' in qqq else np.nan
                 df['QQQ_Close']=qqqc
                 df['QQQ_RS_20']=qqq_rs20
                 breadth_score+=np.where(qqq_rs20>=JT.BREADTH_RS_POS,0.5,np.where(qqq_rs20<=JT.BREADTH_RS_NEG,-0.5,0))

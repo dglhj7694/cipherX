@@ -98,6 +98,7 @@ class AnalysisResponse:
     prompt_text: str | None
     audit: dict[str, Any] | None
     ai_result: dict[str, Any] | None = None
+    chart_frame: Any | None = None
 
 
 @dataclass

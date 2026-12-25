@@ -47,6 +47,7 @@ from localization import (
     localize_signal,
 )
 from signal_clusters import cluster_snapshot
+from telegram_pipeline.cluster_report import cluster_report, portable_html
 from scanner_csv import (
     CORE_SIGNAL_GROUP as SCANNER_CORE_SIGNAL_CFG,
     build_detected_signal_payload,
@@ -3924,7 +3925,11 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
     performance["profile_sizes"] = {h["profile"]: h["count"] for h in insights["profiles"]}
     write_json(insights, out_dir=out_dir, filename="insights.json")
     write_json(performance, out_dir=out_dir, filename="performance.json")
+    clusters = cluster_report(csv_rows, latest_session_date)
+    if clusters["measured"]:
+        (out_dir / "cipherX_signals.html").write_text(portable_html(clusters), encoding="utf-8")
     digest_metadata = {
+        "cluster_report": clusters,
         "previous_blob": blob,
         "insights": insights,
         "performance": performance,
