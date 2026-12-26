@@ -195,7 +195,8 @@ def apply_close_series(frame, closes):
 
 
 def make_audit_frame(rows=126):
-    index = pd.date_range("2025-01-01", periods=rows, freq="D")
+    import pandas_market_calendars as calendars
+    index = calendars.get_calendar("NYSE").valid_days("2025-01-01", "2026-12-31")[:rows]
     close = 100.0 + np.cumsum(np.where(np.arange(rows) % 2 == 0, 1.2, -0.6))
     spy_close = 400.0 + np.linspace(0.0, 18.0, rows)
     qqq_close = 300.0 + np.linspace(0.0, 24.0, rows)
@@ -205,6 +206,9 @@ def make_audit_frame(rows=126):
     market_context = np.array([0, 3, 7, 8, 9, 1] * ((rows // 6) + 1), dtype=int)[:rows]
     frame = pd.DataFrame(
         {
+            "Open": close - .1,
+            "SPY_Open": spy_close,
+            "QQQ_Open": qqq_close,
             "Close": close,
             "Trade_Judgment": labels,
             "PreVeto_Judgment": committee_labels,

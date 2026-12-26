@@ -119,8 +119,25 @@ SCANNER_CSV_FIELD_SPECS: tuple[dict[str, str], ...] = (
 )
 
 
+CLUSTER_FIELDS = tuple(
+    dict(group="신호 밀집", key="cluster_" + key, label=label, type=kind,
+         description=label, rule=rule, example=example)
+    for key, label, kind, rule, example in [
+        *((f"{w}d", f"{w}일 매수 신호 종류", "number", "5개 지표 중 기간 내 서로 다른 매수 신호 수", "2")
+          for w in (1, 3, 5, 10)),
+        ("first", "5일 3종 첫 도달", "bool", "직전 5일 3종 미만에서 오늘 3종 이상", "True"),
+        ("groups", "신호 역할 수", "number", "5일 내 반전·모멘텀·추세·방향", "3"),
+        ("sequence", "5일 발생 순서", "text", "같은 날은 +로 표시", "Stoch → Hull+MACD"),
+        ("conflict", "5일 매도 신호", "text", "기간 중 반대 신호 지표", "Hull"),
+        ("n3", "3일 과거 표본", "number", "해당 종목 5일 3종 첫 도달 후 완료 건수", "7"),
+        ("win3", "3일 과거 승률(%)", "number", "다음 시가부터 3일 종가, 왕복 10bp", "57.1"),
+        ("avg3", "3일 평균(%)", "number", "다음 시가부터 3일 종가, 왕복 10bp", "1.23"),
+    ]
+)
+
+
 def scanner_csv_field_specs() -> tuple[dict[str, str], ...]:
-    return SCANNER_CSV_FIELD_SPECS
+    return SCANNER_CSV_FIELD_SPECS + CLUSTER_FIELDS
 
 
 def _to_bool_series(series: Any) -> Any:
@@ -145,13 +162,6 @@ def _recent_true_index(frame: Any, key: str, window: int) -> Any:
         return None
 
 
-def _safe_days_ago(as_of: Any, ts: Any) -> int:
-    try:
-        return int((as_of - ts).days)
-    except Exception:
-        return 0
-
-
 def _fmt_date(ts: Any, fmt: str) -> str:
     try:
         return str(ts.strftime(fmt))
@@ -159,7 +169,7 @@ def _fmt_date(ts: Any, fmt: str) -> str:
         return str(ts)
 
 
-def _build_item(*, group: str, key: str, label: str, direction: str, icon: str, ts: Any, as_of: Any, tier: int = 9) -> dict[str, Any]:
+def _build_item(*, group: str, key: str, label: str, direction: str, icon: str, ts: Any, age: int, tier: int = 9) -> dict[str, Any]:
     return {
         "group": group,
         "key": key,
@@ -169,7 +179,7 @@ def _build_item(*, group: str, key: str, label: str, direction: str, icon: str, 
         "tier": int(tier),
         "date": _fmt_date(ts, "%Y-%m-%d"),
         "date_short": _fmt_date(ts, "%m/%d"),
-        "days_ago": _safe_days_ago(as_of, ts),
+        "days_ago": age,
     }
 
 
@@ -223,7 +233,7 @@ def build_detected_signal_payload(
         }
         return empty
 
-    as_of = frame.index[-1]
+    ages = {ts: i for i, ts in enumerate(reversed(frame.index[-recent_window:]))}
 
     combo_items: list[dict[str, Any]] = []
     latest_combo_ts = None
@@ -239,7 +249,7 @@ def build_detected_signal_payload(
             direction=str(cfg.get("dir", "neutral")),
             icon=str(cfg.get("icon", "")),
             ts=ts,
-            as_of=as_of,
+            age=ages[ts],
             tier=int(cfg.get("tier", 9) or 9),
         )
         combo_items.append(item)
@@ -261,7 +271,7 @@ def build_detected_signal_payload(
                 direction=str(cfg.get("dir", "neutral")),
                 icon=str(cfg.get("icon", "")),
                 ts=ts,
-                as_of=as_of,
+                age=ages[ts],
             )
         )
     transition_items.sort(key=lambda item: (int(item.get("days_ago", 99)), str(item.get("key", ""))))
@@ -280,7 +290,7 @@ def build_detected_signal_payload(
                 direction=str(cfg.get("dir", "neutral")),
                 icon="",
                 ts=ts,
-                as_of=as_of,
+                age=ages[ts],
             )
         )
     core_items.sort(key=lambda item: (int(item.get("days_ago", 99)), str(item.get("key", ""))))

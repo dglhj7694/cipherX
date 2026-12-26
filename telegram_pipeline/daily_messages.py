@@ -182,6 +182,13 @@ def candidate_fields(r, day):
             reason = f"거래량 {_fmt(r.get('rvol'))}배로 1.5배 미달"
         note = f"{signal} · {reason}"
         group = "관찰"
+    if r.get("cluster_first") is True:
+        note += f" · 5일 {r['cluster_5d']}종 첫 도달 ({r['cluster_sequence']})"
+        if r.get("cluster_conflict"):
+            note += f" · 매도 신호 {r['cluster_conflict']}"
+        n = r.get("cluster_n3", 0)
+        if n:
+            note += f" · 과거 3일 {n}건 평균 {r['cluster_avg3']:+.2f}% (왕복 0.1% 반영)"
     return {"candidate_group": f"{group} · {pattern}", "candidate_note": note}
 
 

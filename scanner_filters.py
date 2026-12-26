@@ -17,6 +17,9 @@ SCAN_FILTER_VOLUME_BULLISH = "\uac70\ub798\ub7c9 \ub3d9\ubc18 \uac15\uc138"
 SCAN_FILTER_TODAY_UTBOT = "\uc624\ub298 UTBot \uc804\ud658"
 SCAN_FILTER_TODAY_HULL = "\uc624\ub298 HULL \uc804\ud658"
 
+SCAN_FILTER_CLUSTER_FIRST = "5일 3종 첫 도달"
+SCAN_FILTER_CLUSTER_MULTI = "당일 2종 이상"
+
 SCAN_FILTER_PRESETS: tuple[str, ...] = (
     SCAN_FILTER_ALL,
     SCAN_FILTER_UPTREND_PERSISTENT,
@@ -28,6 +31,8 @@ SCAN_FILTER_PRESETS: tuple[str, ...] = (
     SCAN_FILTER_VOLUME_BULLISH,
     SCAN_FILTER_TODAY_UTBOT,
     SCAN_FILTER_TODAY_HULL,
+    SCAN_FILTER_CLUSTER_FIRST,
+    SCAN_FILTER_CLUSTER_MULTI,
 )
 
 _PULLBACK_COMBO_KEYWORDS = ("PULLBACK", "TREND")
@@ -217,6 +222,10 @@ def compute_scanner_profile_flags(
 
 def apply_scan_filter(results: Iterable[Mapping[str, Any]], preset: str, *, today: date | None = None) -> list[Mapping[str, Any]]:
     rows = list(results or [])
+    if preset == SCAN_FILTER_CLUSTER_FIRST:
+        return [row for row in rows if row.get("cluster_first") is True]
+    if preset == SCAN_FILTER_CLUSTER_MULTI:
+        return [row for row in rows if _to_float(row.get("cluster_1d")) >= 2]
     if preset == SCAN_FILTER_UPTREND_PERSISTENT:
         return [row for row in rows if bool(row.get("uptrend_persistent", False))]
     if preset == SCAN_FILTER_STRONG_TREND_PERSISTENT:

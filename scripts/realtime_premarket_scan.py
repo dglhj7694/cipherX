@@ -498,7 +498,7 @@ def _build_pm_scanner_row(
                 "dir": str(item.get("dir", "neutral")),
                 "tier": int(item.get("tier", 9) or 9),
                 "date": str(item.get("date_short", "")),
-                "days_ago": int(item.get("days_ago", 99) or 99),
+                "days_ago": int(item["days_ago"]) if item.get("days_ago") is not None else 99,
                 "key": str(item.get("key", "")),
             }
             for item in detected_payload_full.get("combo_items", [])
@@ -511,7 +511,7 @@ def _build_pm_scanner_row(
                 "dir": str(item.get("dir", "neutral")),
                 "date": str(item.get("date_short", "")),
                 "date_iso": str(item.get("date", "")),
-                "days_ago": int(item.get("days_ago", 99) or 99),
+                "days_ago": int(item["days_ago"]) if item.get("days_ago") is not None else 99,
                 "key": str(item.get("key", "")),
             }
             for item in detected_payload_confirmed.get("transition_items", [])

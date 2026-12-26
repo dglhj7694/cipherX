@@ -11,6 +11,7 @@ import requests
 import streamlit as st
 
 from scripts.market_clock import NY, last_close
+from telegram_pipeline.cluster_report import portable_html
 from telegram_pipeline.contracts import TelegramCandidate, TelegramDigest, TelegramSection
 from telegram_pipeline.aggressive_next_day_ranker import AGGRESSIVE_NEXT_DAY_SECTION_KEYS
 from telegram_pipeline.early_reversal_ranker import EARLY_REVERSAL_KEY
@@ -1177,7 +1178,7 @@ def _yfinance_symbol(ticker: str) -> str:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dict[str, float]]:
+def _fetch_board_market_metric_lookup(tickers: tuple[str, ...], market_date: str) -> dict[str, dict[str, float]]:
     symbols = [str(ticker or "").strip().upper() for ticker in tickers if str(ticker or "").strip()]
     if not symbols:
         return {}
@@ -1189,9 +1190,11 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
 
     yf_to_ticker = {_yfinance_symbol(ticker): ticker for ticker in symbols}
     try:
+        as_of = pd.Timestamp(market_date)
         data = yf.download(
             list(yf_to_ticker),
-            period="18mo",
+            start=(as_of - pd.DateOffset(months=18)).date().isoformat(),
+            end=(as_of + pd.Timedelta(days=1)).date().isoformat(),
             interval="1d",
             group_by="ticker",
             auto_adjust=False,
@@ -1203,6 +1206,14 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
     if data is None or getattr(data, "empty", True):
         return {}
 
+    def metrics_at_close(frame):
+        if "Close" not in frame or not isinstance(frame.index, pd.DatetimeIndex):
+            return {}
+        frame = frame.loc[frame.index.date <= as_of.date()].sort_index()
+        if frame.empty or frame.index[-1].date() != as_of.date() or pd.isna(frame["Close"].iloc[-1]):
+            return {}
+        return _board_metrics_from_history_frame(frame)
+
     result: dict[str, dict[str, float]] = {}
     if len(yf_to_ticker) == 1:
         ticker = next(iter(yf_to_ticker.values()))
@@ -1213,7 +1224,7 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
                 frame = data[yf_symbol]
             except Exception:
                 pass
-        metrics = _board_metrics_from_history_frame(frame)
+        metrics = metrics_at_close(frame)
         if metrics:
             result[ticker] = metrics
         return result
@@ -1229,7 +1240,7 @@ def _fetch_board_market_metric_lookup(tickers: tuple[str, ...]) -> dict[str, dic
             frame = data[yf_symbol]
         except Exception:
             continue
-        metrics = _board_metrics_from_history_frame(frame)
+        metrics = metrics_at_close(frame)
         if metrics:
             result[ticker] = metrics
     return result
@@ -1524,8 +1535,11 @@ def _telegram_board_overview_html(rows: list[dict[str, Any]], filter_label: str)
 def _render_telegram_visual_board(digest: TelegramDigest, *, on_select_ticker: Callable[[str], None]) -> None:
     rows = _build_telegram_board_rows(digest)
     missing_metric_tickers = _board_missing_metric_tickers(rows)
-    if missing_metric_tickers:
-        market_metric_lookup = _fetch_board_market_metric_lookup(tuple(missing_metric_tickers))
+    if (missing_metric_tickers and digest.market_date == last_close(datetime.now(NY)).isoformat()
+            and st.toggle(f"누락 지표 추가 조회 · {len(missing_metric_tickers)}종목",
+                          key=f"board_supplement_{digest.market_date}",
+                          help="보고서 기준일까지의 일봉을 추가로 가져옵니다. 조회에 시간이 걸릴 수 있습니다.")):
+        market_metric_lookup = _fetch_board_market_metric_lookup(tuple(missing_metric_tickers), digest.market_date)
         if market_metric_lookup:
             rows = _build_telegram_board_rows(digest, market_metric_lookup=market_metric_lookup)
     if not rows:
@@ -2582,6 +2596,24 @@ def _render_telegram_message_board(
         _render_digest_html(cards)
         st.caption("각 목록은 상위 5개까지 표시합니다. 등락률은 전일 대비, 거래량은 20일 평균 대비입니다. "
                    "강세와 약세는 가격 흐름이며 매수 검토에는 별도의 위험 심사를 적용합니다.")
+    clusters = digest.briefing_refs.get("cluster_report") or {}
+    if clusters.get("measured") and clusters.get("day") == digest.market_date:
+        with st.expander(f"5일 내 3종 첫 도달 · {len(clusters['items'])}개", on_change="rerun") as panel:
+            if panel.open:
+                st.caption(f"집계 {clusters['measured']:,} / 유효 {clusters['valid']:,}개 · 별도 관찰 통계입니다. "
+                           "매수 검토는 최종 판정을 확인하세요.")
+                st.download_button("휴대용 신호 보고서 저장", portable_html(clusters).encode("utf-8"),
+                                   f"cipherX_signals_{digest.market_date}.html", "text/html")
+                if clusters["items"]:
+                    items = {x["ticker"]: x for x in clusters["items"]}
+                    t = st.selectbox("첫 도달 종목 검색", list(items), key="cluster_lookup")
+                    item = items[t]
+                    st.write(f"{item['state']} · {item['reason']}")
+                    st.text(item["sequence"])
+                    if item["sell"]:
+                        st.warning("최근 5일 매도 신호 · " + item["sell"])
+                    if st.button("개별 차트 열기", key="open_cluster_chart"):
+                        on_select_ticker(t)
     _render_close_insights(digest.briefing_refs)
     _render_telegram_visual_board(digest, on_select_ticker=on_select_ticker)
 

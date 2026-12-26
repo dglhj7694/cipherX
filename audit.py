@@ -1,6 +1,7 @@
 from typing import Iterable
 
 import numpy as np
+from signal_clusters import forward_gain
 import pandas as pd
 
 from config import CTX_KOR, DEFAULT_BIAS_MODE, resolve_bias_mode
@@ -287,7 +288,7 @@ def build_audit_payload(
         return {"available": False, "reason": "\uAC10\uC0AC\uC5D0 \uD544\uC694\uD55C \uD310\uB2E8 \uCEEC\uB7FC\uC774 \uC5C6\uC2B5\uB2C8\uB2E4."}
 
     max_horizon = max(horizons, default=5)
-    work = df.copy().dropna(subset=["Close"]).tail(max(lookback_bars, max_horizon + 40)).copy()
+    work = df.tail(max(lookback_bars, max_horizon + 40)).copy()
     bias_mode = _last_bias_mode(work, bias_mode=bias_mode)
     if len(work) <= max_horizon + 10:
         return {"available": False, "reason": "\uAC10\uC0AC\uC5D0 \uD544\uC694\uD55C \uD45C\uBCF8\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4."}
@@ -304,21 +305,18 @@ def build_audit_payload(
     work["_downgraded"] = work["PreVeto_Judgment"] != work["Trade_Judgment"]
 
     for horizon in horizons:
-        work[f"_fwd_{horizon}"] = work["Close"].shift(-horizon) / work["Close"] - 1.0
-        spy_raw = work.get("SPY_Close")
-        qqq_raw = work.get("QQQ_Close")
-        spy_close = pd.to_numeric(spy_raw, errors="coerce").where(lambda s: s > 0) if isinstance(spy_raw, pd.Series) else None
-        qqq_close = pd.to_numeric(qqq_raw, errors="coerce").where(lambda s: s > 0) if isinstance(qqq_raw, pd.Series) else None
-        if spy_close is not None and spy_close.notna().any():
-            work[f"_spy_fwd_{horizon}"] = spy_close.shift(-horizon) / spy_close - 1.0
-            work[f"_excess_spy_{horizon}"] = work[f"_fwd_{horizon}"] - work[f"_spy_fwd_{horizon}"]
-            work[f"_edge_excess_spy_{horizon}"] = work[f"_excess_spy_{horizon}"] * work["_direction"]
-        if qqq_close is not None and qqq_close.notna().any():
-            work[f"_qqq_fwd_{horizon}"] = qqq_close.shift(-horizon) / qqq_close - 1.0
-            work[f"_excess_qqq_{horizon}"] = work[f"_fwd_{horizon}"] - work[f"_qqq_fwd_{horizon}"]
-            work[f"_edge_excess_qqq_{horizon}"] = work[f"_excess_qqq_{horizon}"] * work["_direction"]
+        work[f"_fwd_{horizon}"] = forward_gain(work, horizon)
+        for benchmark in ("SPY", "QQQ"):
+            if f"{benchmark}_Open" not in work:
+                continue
+            key = benchmark.lower()
+            work[f"_{key}_fwd_{horizon}"] = forward_gain(work, horizon, benchmark + "_")
+            excess = work[f"_fwd_{horizon}"] - work[f"_{key}_fwd_{horizon}"]
+            work[f"_excess_{key}_{horizon}"] = excess
+            work[f"_edge_excess_{key}_{horizon}"] = excess * work["_direction"]
 
     eval_rows = work.iloc[:-max_horizon].copy() if len(work) > max_horizon else work.copy()
+    eval_rows = eval_rows.dropna(subset=[f"_fwd_{h}" for h in horizons])
     if eval_rows.empty:
         return {"available": False, "reason": "\uBBF8\uB798 \uC218\uC775\uB960\uC744 \uACC4\uC0B0\uD560 \uD45C\uBCF8\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4."}
 

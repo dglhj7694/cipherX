@@ -43,6 +43,7 @@ from localization import (
     localize_judgment_label,
     localize_signal,
 )
+from signal_clusters import cluster_snapshot
 from scanner_csv import (
     CORE_SIGNAL_GROUP as SCANNER_CORE_SIGNAL_CFG,
     build_detected_signal_payload,
@@ -234,7 +235,7 @@ def analyze(ticker, chart_days=252, refresh=False):
             prompt_builder=build_prompt_text,
         )
         meta = response.meta.to_dict() if response.meta else None
-        return response.chart_json, None, response.prompt_text, meta, response.audit
+        return response.chart_json, response.chart_frame, response.prompt_text, meta, response.audit
     except Exception as e:
         import traceback
         print(f"[ERR]{ticker}:\n{traceback.format_exc()}")
@@ -898,7 +899,7 @@ def _build_scanner_row_cached(ticker, cache_bucket):
                 "dir": str(item.get("dir", "neutral")),
                 "tier": int(item.get("tier", 9) or 9),
                 "date": str(item.get("date_short", "")),
-                "days_ago": int(item.get("days_ago", 99) or 99),
+                "days_ago": int(item["days_ago"]) if item.get("days_ago") is not None else 99,
             }
             for item in detected_payload.get("combo_items", [])
         ]
@@ -910,7 +911,7 @@ def _build_scanner_row_cached(ticker, cache_bucket):
                 "dir": str(item.get("dir", "neutral")),
                 "date": str(item.get("date_short", "")),
                 "date_iso": str(item.get("date", "")),
-                "days_ago": int(item.get("days_ago", 99) or 99),
+                "days_ago": int(item["days_ago"]) if item.get("days_ago") is not None else 99,
                 "key": str(item.get("key", "")),
             }
             for item in detected_payload.get("transition_items", [])
@@ -1125,6 +1126,7 @@ def _build_scanner_row_cached(ticker, cache_bucket):
             'detected_core_summary': str(detected_payload.get('detected_core_summary', '없음')),
             'detected_signal_total_count': int(detected_payload.get('detected_signal_total_count', 0) or 0),
             'detected_signal_latest_date': str(detected_payload.get('detected_signal_latest_date', '없음')),
+            **cluster_snapshot(frame),
             'detected_signals': list(detected_payload.get('all_items', [])),
             'watch_buy_plus': watch_buy_plus,
             'buy_combo_present': buy_combo_present,
@@ -2905,6 +2907,10 @@ elif current_mode == MODE_SCANNER:
 
         for rk, r in enumerate(filtered_results, start=1):
             _render_scanner_result_card(rk, r)
+            if r.get("cluster_sequence"):
+                st.caption(f"최근 5일 {r['cluster_5d']}종 · {r['cluster_sequence']}"
+                           + (" · 첫 도달" if r.get("cluster_first") else "")
+                           + (" · 매도 " + r["cluster_conflict"] if r.get("cluster_conflict") else ""))
 
             if st.button(f"{r['ticker']} 분석", key=f"sc_{r['ticker']}", use_container_width=True):
                 _set_scan_focus(r['ticker'])
@@ -3113,7 +3119,11 @@ else:
                         allow_plan_save=True,
                     )
                 else:
-                    with st.expander(f"{msg.get('ticker', '')} 지난 분석", expanded=False):
+                    previous = st.expander(f"{msg.get('ticker', '')} 지난 분석", expanded=False,
+                                           key=f"past_analysis_{i}", on_change="rerun")
+                    if not previous.open:
+                        continue
+                    with previous:
                         render_analysis_message(
                             msg,
                             key_prefix=f"analysis_{i}_{msg.get('ticker', 'na')}",
@@ -3183,8 +3193,8 @@ else:
                 st.write("2. 가격 데이터와 객관 지표를 계산할 준비를 합니다.")
                 status.update(label=f"DATA FEED ESTABLISHED · {tv}", state="running", expanded=True)
                 st.write("3. 가격 데이터, 기술 지표, 시그널, 차트 메타데이터를 계산합니다.")
-                fj, lab_fj, phist, meta, audit = analyze(tv, chart_days, refresh)
-                if fj and meta:
+                fj, chart_frame, phist, meta, audit = analyze(tv, chart_days, refresh)
+                if (chart_frame is not None or fj) and meta:
                     act = meta.get('action_label', '')
                     es  = meta.get('ensemble_score', 0)
                     meta.pop("ai_signal_assisted", None)
@@ -3198,7 +3208,7 @@ else:
                 else:
                     prompt = None
                     status.update(label=f"SIGNAL BUILD FAILED · {tv}", state="error")
-            if fj:
+            if (chart_frame is not None or fj) and meta:
                 syn  = meta.get('reversal_synergy', 0)
                 pred = meta.get('prediction_boost', 0)
                 content = f"**{tv}** - **{meta.get('action_label', '')}**\n💬 {meta.get('judgment_reason', '')}"
@@ -3225,7 +3235,7 @@ else:
                     "role": "assistant", "type": "analysis",
                     "ticker": tv, "content": content,
                     "analyzed_at": datetime.now().isoformat(timespec="seconds"),
-                    "fig_json": fj, "indicator_lab_json": lab_fj, "meta": meta, "prompt": prompt, "audit": audit,
+                    "fig_json": fj, "chart_frame": chart_frame, "meta": meta, "prompt": prompt, "audit": audit,
                 }))
                 st.rerun()
             else:
