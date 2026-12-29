@@ -12,6 +12,7 @@ from chart import build_metadata
 from domain import AnalysisRequest, AnalysisViewModel
 from strategy import build_strategy_payload
 from utils import compute_and_cache
+from trend_signals import timeline
 
 
 @dataclass
@@ -37,6 +38,10 @@ class AnalysisService:
 
         closed = last_close(datetime.now(NY))
         dc.attrs["completed_through"] = closed
+        events = timeline(df.loc[df.index.date <= closed])
+        if not events.empty:
+            dc = dc.join(events)
+            dc.attrs["completed_through"] = closed
         meta_payload = build_metadata(dc, request.ticker)
         meta = AnalysisViewModel.from_payload(meta_payload)
         audit = build_audit_payload(

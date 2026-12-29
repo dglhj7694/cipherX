@@ -12,6 +12,7 @@ import streamlit as st
 
 from scripts.market_clock import NY, last_close
 from telegram_pipeline.cluster_report import portable_html
+from app_ui.components.trend_panel import board as trend_board
 from telegram_pipeline.contracts import TelegramCandidate, TelegramDigest, TelegramSection
 from telegram_pipeline.aggressive_next_day_ranker import AGGRESSIVE_NEXT_DAY_SECTION_KEYS
 from telegram_pipeline.early_reversal_ranker import EARLY_REVERSAL_KEY
@@ -2596,6 +2597,7 @@ def _render_telegram_message_board(
         _render_digest_html(cards)
         st.caption("각 목록은 상위 5개까지 표시합니다. 등락률은 전일 대비, 거래량은 20일 평균 대비입니다. "
                    "강세와 약세는 가격 흐름이며 매수 검토에는 별도의 위험 심사를 적용합니다.")
+    trend_board(digest.briefing_refs, digest.market_date, on_select_ticker)
     clusters = digest.briefing_refs.get("cluster_report") or {}
     if clusters.get("measured") and clusters.get("day") == digest.market_date:
         with st.expander(f"5일 내 3종 첫 도달 · {len(clusters['items'])}개", on_change="rerun") as panel:

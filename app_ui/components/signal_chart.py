@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from app_ui.components import trend_panel
 from signal_clusters import SIGNALS, WINDOWS, cluster_snapshot, signal_timeline, study
 
 GREEN, RED = "#46D7A3", "#FA7886"
@@ -29,6 +30,7 @@ def compact_chart(frame, bars=63):
                                  y=df.Low[mask] * .977, name="5일 3종 첫 도달", mode="markers",
                                  marker=dict(symbol="diamond", size=10, color="#FFD46D"),
                                  hovertemplate="%{x} · 5일 3종 첫 도달<extra></extra>"), row=1, col=1)
+    trend_panel.markers(fig, df)
     fig.add_trace(go.Bar(x=x, y=df.Volume, marker_color=np.where(df.Close >= df.Open, GREEN, RED),
                          showlegend=False, name="거래량"), row=2, col=1)
     grid = []
@@ -54,6 +56,7 @@ def show_chart(frame, ticker, key):
     if frame.empty or not {"Open", "High", "Low", "Close", "Volume"}.issubset(frame):
         st.info("일봉 자료가 부족합니다.")
         return
+    frame = trend_panel.with_trends(frame)
     snapshot = cluster_snapshot(frame)
     choices = [n for n in (63, 126) if n < len(frame)] + [len(frame), "전체 지표"]
     mode = st.radio("차트 범위", choices, horizontal=True, key=f"{key}_range",
@@ -66,6 +69,7 @@ def show_chart(frame, ticker, key):
                    ("　|　매도 " + snapshot["cluster_conflict"] if snapshot["cluster_conflict"] else ""))
     else:
         st.caption("신호 집계에 필요한 연속 일봉이나 지표가 부족합니다.")
+    trend_panel.current(frame)
     if mode == "전체 지표":
         from chart import build_chart
         fig = build_chart(frame, ticker)
@@ -90,6 +94,12 @@ def show_study(frame, key):
     closed = frame.attrs.get("completed_through")
     if closed is not None:
         frame = frame.loc[frame.index.date <= closed]
+    transitions = trend_panel.study_table(frame, period, cost)
+    if not transitions.empty:
+        st.markdown("**추세 시점별 비교**")
+        st.dataframe(transitions, hide_index=True, width="stretch")
+        st.caption("다음 시가부터 만기 종가 기준입니다. 상승은 비용 차감 후 양수, 매도 점검은 이후 실제 가격 하락을 "
+                   "일치로 셉니다. 하락률은 공매도 수익률이 아닙니다. 예고와 확인의 표본이 겹칠 수 있습니다.")
     rows = study(frame, period, cost)
     if rows.empty:
         st.info("해당 기간에 완료된 신호 표본이 없습니다.")

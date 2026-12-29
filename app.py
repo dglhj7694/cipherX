@@ -44,6 +44,7 @@ from localization import (
     localize_signal,
 )
 from signal_clusters import cluster_snapshot
+from trend_signals import snapshot as trend_snapshot
 from scanner_csv import (
     CORE_SIGNAL_GROUP as SCANNER_CORE_SIGNAL_CFG,
     build_detected_signal_payload,
@@ -1127,6 +1128,7 @@ def _build_scanner_row_cached(ticker, cache_bucket):
             'detected_signal_total_count': int(detected_payload.get('detected_signal_total_count', 0) or 0),
             'detected_signal_latest_date': str(detected_payload.get('detected_signal_latest_date', '없음')),
             **cluster_snapshot(frame),
+            **trend_snapshot(frame),
             'detected_signals': list(detected_payload.get('all_items', [])),
             'watch_buy_plus': watch_buy_plus,
             'buy_combo_present': buy_combo_present,
@@ -2907,6 +2909,9 @@ elif current_mode == MODE_SCANNER:
 
         for rk, r in enumerate(filtered_results, start=1):
             _render_scanner_result_card(rk, r)
+            if r.get("trend_date"):
+                st.caption(f"{r['trend_date']} 종가 · {r['trend_state']} · "
+                           f"{r['trend_label'] or '새 시점 신호 없음'} {r['trend_reason']}")
             if r.get("cluster_sequence"):
                 st.caption(f"최근 5일 {r['cluster_5d']}종 · {r['cluster_sequence']}"
                            + (" · 첫 도달" if r.get("cluster_first") else "")

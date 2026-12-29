@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas_market_calendars as calendars
 
 from telegram_pipeline.decisions import number, price_error
+from trend_signals import LABELS, event_on
 from telegram_pipeline.outcomes import HORIZONS, _stats, measure
 
 
@@ -21,6 +22,10 @@ def signals(rows, day):
         if r.get("quality_checked") is not True or price_error(r, day):
             continue
         decision = r.get("decision")
+        event = event_on(r, day)
+        if event in LABELS and decision in ("BUY_CANDIDATE", "WATCH", "WAIT", "RISK"):
+            # Raw subsequent long returns, even for exit signals.
+            yield ticker, ("trend-v1", decision, LABELS[event])
         if decision in ("BUY_CANDIDATE", "WATCH", "WAIT", "RISK") and "cluster_first" in r:
             count = r.get("cluster_1d", 0)
             if count:
