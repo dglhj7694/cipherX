@@ -4,6 +4,8 @@ import csv
 import io
 from typing import Any, Callable, Iterable, Mapping
 
+from trend_signals import FIELDS as TREND_LABELS
+
 CORE_SIGNAL_GROUP: dict[str, dict[str, str]] = {
     "System_Turn_Bull": {"dir": "buy"},
     "System_Turn_Bear": {"dir": "sell"},
@@ -119,6 +121,13 @@ SCANNER_CSV_FIELD_SPECS: tuple[dict[str, str], ...] = (
 )
 
 
+TREND_FIELDS = tuple(
+    dict(group="추세 시점", key="trend_" + key, label=label,
+         type="number" if key in ("trigger", "invalid", "guard") else "text",
+         description=label, rule="trend-v1 · 종가 기준, 최종 심사와 구분", example="")
+    for key, label in TREND_LABELS.items()
+)
+
 CLUSTER_FIELDS = tuple(
     dict(group="신호 밀집", key="cluster_" + key, label=label, type=kind,
          description=label, rule=rule, example=example)
@@ -137,7 +146,7 @@ CLUSTER_FIELDS = tuple(
 
 
 def scanner_csv_field_specs() -> tuple[dict[str, str], ...]:
-    return SCANNER_CSV_FIELD_SPECS + CLUSTER_FIELDS
+    return SCANNER_CSV_FIELD_SPECS + CLUSTER_FIELDS + TREND_FIELDS
 
 
 def _to_bool_series(series: Any) -> Any:

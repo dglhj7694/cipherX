@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
+from trend_signals import FILTERS
+
 
 WATCH_BUY_PLUS = {"WATCH_BUY", "BUY", "STRONG_BUY"}
 
@@ -33,6 +35,7 @@ SCAN_FILTER_PRESETS: tuple[str, ...] = (
     SCAN_FILTER_TODAY_HULL,
     SCAN_FILTER_CLUSTER_FIRST,
     SCAN_FILTER_CLUSTER_MULTI,
+    *FILTERS,
 )
 
 _PULLBACK_COMBO_KEYWORDS = ("PULLBACK", "TREND")
@@ -222,6 +225,12 @@ def compute_scanner_profile_flags(
 
 def apply_scan_filter(results: Iterable[Mapping[str, Any]], preset: str, *, today: date | None = None) -> list[Mapping[str, Any]]:
     rows = list(results or [])
+    if preset in FILTERS:
+        return [row for row in rows if row.get("trend_event") in FILTERS[preset]
+                and row.get("trend_date") and row.get("scan_status") != "skipped"
+                and row.get("quality_checked") is not False
+                and row.get("latest_bar_date", row["trend_date"]) == row["trend_date"]
+                and (today is None or row["trend_date"] == str(today))]
     if preset == SCAN_FILTER_CLUSTER_FIRST:
         return [row for row in rows if row.get("cluster_first") is True]
     if preset == SCAN_FILTER_CLUSTER_MULTI:

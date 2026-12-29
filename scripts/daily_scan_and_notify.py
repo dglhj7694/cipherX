@@ -47,6 +47,7 @@ from localization import (
     localize_signal,
 )
 from signal_clusters import cluster_snapshot
+from trend_signals import close_report, snapshot as trend_snapshot
 from telegram_pipeline.cluster_report import cluster_report, portable_html
 from scanner_csv import (
     CORE_SIGNAL_GROUP as SCANNER_CORE_SIGNAL_CFG,
@@ -1708,6 +1709,7 @@ def _build_scanner_row(ticker: str, *, bias_mode: str, recent_window: int = 5, h
             "detected_buy_signal_latest_date": str(detected_payload.get("detected_buy_signal_latest_date", "없음")),
             "detected_signal_latest_date": str(detected_payload.get("detected_signal_latest_date", "없음")),
             **cluster_snapshot(frame),
+            **trend_snapshot(frame),
             "detected_signals": list(detected_payload.get("all_items", [])),
             "watch_buy_plus": watch_buy_plus,
             "buy_combo_present": buy_combo_present,
@@ -3930,6 +3932,7 @@ def _run_post_close_combined(args: argparse.Namespace, *, run_at_kst: datetime, 
         (out_dir / "cipherX_signals.html").write_text(portable_html(clusters), encoding="utf-8")
     digest_metadata = {
         "cluster_report": clusters,
+        "trend_events": close_report(csv_rows, latest_session_date),
         "previous_blob": blob,
         "insights": insights,
         "performance": performance,

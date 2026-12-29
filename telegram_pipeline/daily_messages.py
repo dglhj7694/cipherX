@@ -1,6 +1,8 @@
 """Three mobile reports from the same checked close. Pure formatting, no live requests."""
 from collections import Counter
 
+from trend_signals import LABELS, SELL, event_on
+
 from .daily_report import changes, market_lines
 from .decisions import close_groups, number
 from .rankers import is_truthy, same_day_hull_buy_turn, same_day_utbot_buy_turn, same_session_sell_turn
@@ -182,6 +184,9 @@ def candidate_fields(r, day):
             reason = f"거래량 {_fmt(r.get('rvol'))}배로 1.5배 미달"
         note = f"{signal} · {reason}"
         group = "관찰"
+    event = event_on(r, day)
+    if event in LABELS:
+        note += f" · {LABELS[event]}"
     if r.get("cluster_first") is True:
         note += f" · 5일 {r['cluster_5d']}종 첫 도달 ({r['cluster_sequence']})"
         if r.get("cluster_conflict"):
@@ -273,6 +278,11 @@ def _risk(day, rows, valid, refs):
         (delta or "변동 내역이 없거나 비교 자료가 없습니다."),
         _performance(performance, version),
     ]
+    exits = [r for r in valid if event_on(r, day) in SELL]
+    if exits:
+        blocks.append("보유 종목 매도 점검 · 종가 기준, 공매도 신호 아님\n" + "\n".join(
+            f"• {r['ticker']}  {LABELS[r['trend_event']]} · {_brief(r.get('trend_reason'), 60)}"
+            for r in sorted(exits, key=lambda r: r["ticker"])))
     if danger:
         blocks.append("🚨 위험 판정 중 하락 종목 · 하락률순\n" + "\n".join(
             f"• {r['ticker']}  {_pct(r['chg'])} · {_brief(r.get('decision_reason'))}" for r in danger))

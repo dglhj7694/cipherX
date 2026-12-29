@@ -1,6 +1,8 @@
 """One public decision per symbol. Direction and model diagnostics are separate."""
 from math import isfinite
 
+from trend_signals import LABELS, SELL, event_on
+
 from .rankers import is_truthy, same_session_sell_turn
 
 
@@ -49,6 +51,9 @@ def market_direction(row):
 def common_entry_block(row, day):
     if row.get("scan_status") == "skipped" or not is_truthy(row.get("quality_checked", True)):
         return "데이터 제외"
+    event = event_on(row, day)
+    if event in (*SELL, "DOWN_WATCH", "UP_FAIL"):
+        return LABELS[event]
     if market_direction(row) == "WEAK":
         return "거래량 동반 약세"
     if same_session_sell_turn(row, day):
@@ -95,6 +100,8 @@ def annotate_decisions(rows, day, mode="post_close"):
         block = entry_block(row, day)
         if direction == "NO_DATA":
             action, why = "NO_DATA", row.get("scan_skip_reason", "데이터 제외")
+        elif event_on(row, day) in SELL:
+            action, why = "RISK", LABELS[row["trend_event"]]
         elif direction == "WEAK" or row.get("jg_key") in {"SELL", "STRONG_SELL", "WATCH_SELL"}:
             action, why = "RISK", "거래량 동반 약세" if direction == "WEAK" else "매도 신호"
         elif (row.get("scan_taxonomy_primary") == "avoid" or same_session_sell_turn(row, day)
